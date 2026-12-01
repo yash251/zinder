@@ -21,9 +21,8 @@ use zinder_store::{
 use zinder_wallet_projection::{
     WalletCanonicalSourceIdentity, WalletProjectionAccumulator, WalletProjectionBuildAnchor,
     WalletProjectionBuildLease, WalletProjectionBuildLeaseRequest, WalletProjectionBuildOwner,
-    WalletProjectionBuildPlan, WalletProjectionDigest, WalletProjectionFamilyRowCounts,
-    WalletProjectionReadyEvidence, WalletProjectionRetainedEventAnchor,
-    WalletProjectionSourcePosition, WalletUtxoSetSummary,
+    WalletProjectionDigest, WalletProjectionFamilyRowCounts, WalletProjectionReadyEvidence,
+    WalletProjectionRetainedEventAnchor, WalletProjectionSourcePosition, WalletUtxoSetSummary,
 };
 
 use crate::{
@@ -352,19 +351,12 @@ where
     }
     let ready = canonical_store.wallet_projection_ready_evidence();
     validate_canonical_schema(&ready)?;
-    match lease.pinned_anchor() {
-        WalletProjectionBuildAnchor::CanonicalSource { source, .. } => {
-            if canonical_source_identity(&ready) != source {
-                return Err(RocksDbWalletError::CanonicalSourceFenceMismatch {
-                    reason: "canonical source changed before wallet READY promotion",
-                });
-            }
-            Ok(())
-        }
-        _ => Err(RocksDbWalletError::CanonicalSourceFenceMismatch {
-            reason: "unsupported projection build anchor",
-        }),
+    if canonical_source_identity(&ready) != lease.pinned_anchor().source() {
+        return Err(RocksDbWalletError::CanonicalSourceFenceMismatch {
+            reason: "canonical source changed before wallet READY promotion",
+        });
     }
+    Ok(())
 }
 
 /// Explicit resource limits for one production external wallet build.
@@ -969,16 +961,6 @@ where
         WalletBuildLeaseHeartbeatRequest,
     ) -> Result<WalletBuildLeaseHeartbeat, RocksDbWalletError>,
 {
-    if !matches!(
-        lease_request.pinned_anchor(),
-        WalletProjectionBuildAnchor::CanonicalSource { .. }
-    ) {
-        return Err(
-            RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
-                reason: "a READY build requires a lease pinned to the canonical source",
-            },
-        );
-    }
     build_fresh_wallet(
         canonical_store,
         wallet_path.as_ref(),
@@ -998,13 +980,7 @@ impl FreshBuildTarget {
         canonical_ready: &CanonicalStoreReadyEvidence,
         anchor: WalletProjectionBuildAnchor,
     ) -> Result<Self, RocksDbWalletError> {
-        let WalletProjectionBuildAnchor::CanonicalSource { source, .. } = anchor else {
-            return Err(
-                RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
-                    reason: "unsupported projection build anchor",
-                },
-            );
-        };
+        let source = anchor.source();
         if source != canonical_source_identity(canonical_ready) {
             return Err(
                 RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
@@ -1013,10 +989,6 @@ impl FreshBuildTarget {
             );
         }
         Ok(Self(source))
-    }
-
-    const fn plan(self) -> WalletProjectionBuildPlan {
-        WalletProjectionBuildPlan::complete_history(self.0.source_position())
     }
 
     /// Height at and below which the build retains no reorg undo.
@@ -1076,10 +1048,10 @@ where
 
     let network = canonical_store.wallet_projection_network();
     let phase_started = Instant::now();
-    let build_store = RocksDbWalletBuildStore::create_fresh_with_plan(
+    let build_store = RocksDbWalletBuildStore::create_fresh(
         wallet_path,
         network,
-        target.plan(),
+        target.0,
         options.supported_reorg_depth,
         options.resource_budget,
     )?;

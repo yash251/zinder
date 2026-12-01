@@ -184,44 +184,60 @@ impl WalletCanonicalSourceIdentity {
 
 /// Canonical state that one projection build must reproduce before it publishes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum WalletProjectionBuildAnchor {
-    /// The exact canonical READY fence. Publication makes the store READY.
-    CanonicalSource {
-        /// Source identity the published READY evidence must equal.
-        source: WalletCanonicalSourceIdentity,
-        /// Retained chain-event position from which following resumes.
-        retained_event_anchor: WalletProjectionRetainedEventAnchor,
-    },
+pub struct WalletProjectionBuildAnchor {
+    /// Source identity the published READY evidence must equal.
+    source: WalletCanonicalSourceIdentity,
+    /// Retained chain-event position from which following resumes.
+    retained_event_anchor: WalletProjectionRetainedEventAnchor,
 }
 
 /// Canonical position recorded by a BUILDING plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum WalletProjectionBuildTarget {
-    /// The canonical source position READY publication must reach.
-    CanonicalSource(WalletProjectionSourcePosition),
-}
+pub struct WalletProjectionBuildTarget(pub WalletProjectionSourcePosition);
 
 impl WalletProjectionBuildAnchor {
+    /// Pins a projection build anchor to a canonical source identity and retained event anchor.
+    #[must_use]
+    pub const fn new(
+        source: WalletCanonicalSourceIdentity,
+        retained_event_anchor: WalletProjectionRetainedEventAnchor,
+    ) -> Self {
+        Self {
+            source,
+            retained_event_anchor,
+        }
+    }
+
+    /// Returns the source identity this anchor requires at publication.
+    #[must_use]
+    pub const fn source(self) -> WalletCanonicalSourceIdentity {
+        self.source
+    }
+
+    /// Returns the retained chain-event position from which following resumes.
+    #[must_use]
+    pub const fn retained_event_anchor(self) -> WalletProjectionRetainedEventAnchor {
+        self.retained_event_anchor
+    }
+
     /// Returns the BUILDING target this anchor pins.
     #[must_use]
     pub const fn target(self) -> WalletProjectionBuildTarget {
-        match self {
-            Self::CanonicalSource { source, .. } => {
-                WalletProjectionBuildTarget::CanonicalSource(source.source_position())
-            }
-        }
+        WalletProjectionBuildTarget::new(self.source.source_position())
     }
 }
 
 impl WalletProjectionBuildTarget {
+    /// Pins a BUILDING target to a canonical source position.
+    #[must_use]
+    pub const fn new(position: WalletProjectionSourcePosition) -> Self {
+        Self(position)
+    }
+
     /// Returns the last canonical block the build must project.
     #[must_use]
     pub const fn tip(self) -> BlockId {
-        match self {
-            Self::CanonicalSource(position) => position.tip,
-        }
+        self.0.tip
     }
 }
 
@@ -295,10 +311,10 @@ impl WalletProjectionBuildLeaseRequest {
     ) -> Self {
         Self {
             owner,
-            pinned_anchor: WalletProjectionBuildAnchor::CanonicalSource {
-                source: pinned_canonical_anchor,
+            pinned_anchor: WalletProjectionBuildAnchor::new(
+                pinned_canonical_anchor,
                 retained_event_anchor,
-            },
+            ),
             expires_at,
         }
     }
@@ -415,9 +431,9 @@ pub struct WalletProjectionBuildPlan {
 impl WalletProjectionBuildPlan {
     /// Creates a complete-history build plan that publishes READY.
     #[must_use]
-    pub const fn complete_history(target_source_position: WalletProjectionSourcePosition) -> Self {
+    pub const fn new(target_source_position: WalletProjectionSourcePosition) -> Self {
         Self {
-            target: WalletProjectionBuildTarget::CanonicalSource(target_source_position),
+            target: WalletProjectionBuildTarget::new(target_source_position),
         }
     }
 }
@@ -669,14 +685,14 @@ impl<'a> WalletControlDecoder<'a> {
         })?;
         let projection_schema_version = self.read_u16()?;
         let pinned_anchor = match self.read_u8()? {
-            1 => WalletProjectionBuildAnchor::CanonicalSource {
-                source: WalletCanonicalSourceIdentity::new(
+            1 => WalletProjectionBuildAnchor::new(
+                WalletCanonicalSourceIdentity::new(
                     self.read_source_position()?,
                     self.read_source_sequence_digest()?,
                     self.read_block_id()?,
                 ),
-                retained_event_anchor: WalletProjectionRetainedEventAnchor::new(self.read_u64()?),
-            },
+                WalletProjectionRetainedEventAnchor::new(self.read_u64()?),
+            ),
             encoded_kind => {
                 return Err(WalletProjectionContractError::UnsupportedEncodedValue {
                     field: "wallet projection build lease anchor kind",
@@ -700,7 +716,7 @@ impl<'a> WalletControlDecoder<'a> {
         &mut self,
     ) -> Result<WalletProjectionBuildTarget, WalletProjectionContractError> {
         match self.read_u8()? {
-            1 => Ok(WalletProjectionBuildTarget::CanonicalSource(
+            1 => Ok(WalletProjectionBuildTarget::new(
                 self.read_source_position()?,
             )),
             encoded_kind => Err(WalletProjectionContractError::UnsupportedEncodedValue {
@@ -928,19 +944,13 @@ impl<'a> WalletControlDecoder<'a> {
 }
 
 fn encode_build_plan(plan: &WalletProjectionBuildPlan, bytes: &mut Vec<u8>) {
-    match plan.target {
-        WalletProjectionBuildTarget::CanonicalSource(position) => {
-            bytes.push(1);
-            encode_source_position(&position, bytes);
-        }
-    }
+    bytes.push(1);
+    encode_source_position(&plan.target.0, bytes);
 }
 
 impl WalletProjectionBuildTarget {
     fn validate(self) -> Result<(), WalletProjectionContractError> {
-        match self {
-            Self::CanonicalSource(position) => position.validate_event_cursor(),
-        }
+        self.0.validate_event_cursor()
     }
 }
 
@@ -950,22 +960,17 @@ fn encode_build_lease(lease: WalletProjectionBuildLease, bytes: &mut Vec<u8>) {
     bytes.extend_from_slice(&lease.generation.to_be_bytes());
     bytes.extend_from_slice(&lease.network.id().to_be_bytes());
     bytes.extend_from_slice(&lease.projection_schema_version.to_be_bytes());
-    match lease.pinned_anchor {
-        WalletProjectionBuildAnchor::CanonicalSource {
-            source,
-            retained_event_anchor,
-        } => {
-            bytes.push(1);
-            encode_source_position(&source.source_position(), bytes);
-            encode_source_sequence_digest(source.source_sequence_digest(), bytes);
-            encode_block_id(source.settled_tip(), bytes);
-            bytes.extend_from_slice(
-                &retained_event_anchor
-                    .earliest_retained_event_sequence()
-                    .to_be_bytes(),
-            );
-        }
-    }
+    let source = lease.pinned_anchor.source();
+    let retained_event_anchor = lease.pinned_anchor.retained_event_anchor();
+    bytes.push(1);
+    encode_source_position(&source.source_position(), bytes);
+    encode_source_sequence_digest(source.source_sequence_digest(), bytes);
+    encode_block_id(source.settled_tip(), bytes);
+    bytes.extend_from_slice(
+        &retained_event_anchor
+            .earliest_retained_event_sequence()
+            .to_be_bytes(),
+    );
     bytes.extend_from_slice(&lease.expires_at.value().to_be_bytes());
 }
 
@@ -1018,12 +1023,15 @@ fn validate_build_lease(
             WalletProjectionContractError::WalletProjectionBuildLeaseCanonicalAnchorMismatch,
         );
     }
-    if let WalletProjectionBuildAnchor::CanonicalSource {
-        source,
-        retained_event_anchor,
-    } = lease.pinned_anchor
-        && retained_event_anchor.earliest_retained_event_sequence()
-            > source.source_position().event_sequence
+    if lease
+        .pinned_anchor
+        .retained_event_anchor()
+        .earliest_retained_event_sequence()
+        > lease
+            .pinned_anchor
+            .source()
+            .source_position()
+            .event_sequence
     {
         return Err(
             WalletProjectionContractError::WalletProjectionBuildLeaseRetainedEventAnchorMismatch,
@@ -1212,7 +1220,7 @@ mod tests {
     #[test]
     fn control_decode_rejects_the_pre_reset_wallet_projection_identity() {
         let control = sample_control(WalletProjectionBuildState::Building(
-            WalletProjectionBuildPlan::complete_history(sample_source_position(1)),
+            WalletProjectionBuildPlan::new(sample_source_position(1)),
         ));
         let current = control
             .encode()
@@ -1234,7 +1242,7 @@ mod tests {
     #[test]
     fn building_control_has_exact_version_three_bytes() {
         let control = sample_control(WalletProjectionBuildState::Building(
-            WalletProjectionBuildPlan::complete_history(sample_source_position(0x0a0b_0c0d)),
+            WalletProjectionBuildPlan::new(sample_source_position(0x0a0b_0c0d)),
         ));
         let encoded = control
             .encode()
@@ -1268,7 +1276,7 @@ mod tests {
     #[test]
     fn identity_mismatch_names_the_expected_store_identity() {
         let control = sample_control(WalletProjectionBuildState::Building(
-            WalletProjectionBuildPlan::complete_history(sample_source_position(1)),
+            WalletProjectionBuildPlan::new(sample_source_position(1)),
         ));
         let mut encoded = control
             .encode()
@@ -1395,9 +1403,9 @@ mod tests {
             supported_reorg_depth: 0,
             writer_generation: 7,
             build_lease: Some(lease),
-            build_state: WalletProjectionBuildState::Building(
-                WalletProjectionBuildPlan::complete_history(source),
-            ),
+            build_state: WalletProjectionBuildState::Building(WalletProjectionBuildPlan::new(
+                source,
+            )),
         };
         let encoded = control
             .encode()
@@ -1412,17 +1420,17 @@ mod tests {
         );
         assert_eq!(
             lease.pinned_anchor(),
-            WalletProjectionBuildAnchor::CanonicalSource {
-                source: source_identity,
-                retained_event_anchor: WalletProjectionRetainedEventAnchor::new(1),
-            }
+            WalletProjectionBuildAnchor::new(
+                source_identity,
+                WalletProjectionRetainedEventAnchor::new(1),
+            )
         );
     }
 
     #[test]
     fn control_decode_rejects_unknown_versions_states_and_trailing_bytes() {
         let control = sample_control(WalletProjectionBuildState::Building(
-            WalletProjectionBuildPlan::complete_history(sample_source_position(1)),
+            WalletProjectionBuildPlan::new(sample_source_position(1)),
         ));
         let encoded = control
             .encode()
@@ -1498,9 +1506,9 @@ mod tests {
             supported_reorg_depth: 0,
             writer_generation: 7,
             build_lease: Some(lease),
-            build_state: WalletProjectionBuildState::Building(
-                WalletProjectionBuildPlan::complete_history(source),
-            ),
+            build_state: WalletProjectionBuildState::Building(WalletProjectionBuildPlan::new(
+                source,
+            )),
         }
         .encode()
         .unwrap_or_else(|error| unreachable!("valid leased control: {error}"));
@@ -1643,7 +1651,7 @@ mod tests {
     #[test]
     fn control_decode_refuses_the_retired_settled_prefix_target_tag() {
         let control = sample_control(WalletProjectionBuildState::Building(
-            WalletProjectionBuildPlan::complete_history(sample_source_position(1)),
+            WalletProjectionBuildPlan::new(sample_source_position(1)),
         ));
         let mut encoded = control
             .encode()
@@ -1683,9 +1691,9 @@ mod tests {
             supported_reorg_depth: 0,
             writer_generation: 7,
             build_lease: Some(lease),
-            build_state: WalletProjectionBuildState::Building(
-                WalletProjectionBuildPlan::complete_history(source),
-            ),
+            build_state: WalletProjectionBuildState::Building(WalletProjectionBuildPlan::new(
+                source,
+            )),
         };
         let mut encoded = control
             .encode()

@@ -5948,12 +5948,11 @@ mod tests {
             ],
             "{target:?}"
         );
-        assert_eq!(
-            crate::RocksDbWalletSecondary::primary_state(
+        assert!(
+            !crate::RocksDbWalletSecondary::primary_is_ready(
                 directory.path().join("wallet"),
                 Network::ZcashRegtest
             )?,
-            crate::WalletPrimaryState::Unpublished,
             "{target:?}"
         );
         Ok(())
@@ -6364,9 +6363,8 @@ mod tests {
             "{target:?}: the refusal names the lease the promotion heartbeat renewed"
         );
         assert!(source.armed.lock().is_none(), "{target:?}: the pause ran");
-        assert_eq!(
-            crate::RocksDbWalletSecondary::primary_state(&wallet_path, Network::ZcashRegtest)?,
-            crate::WalletPrimaryState::Unpublished,
+        assert!(
+            !crate::RocksDbWalletSecondary::primary_is_ready(&wallet_path, Network::ZcashRegtest)?,
             "{target:?}"
         );
         // The failed build released its own lease, so its owner can
@@ -6439,9 +6437,8 @@ mod tests {
             promotion_expiry,
             "{target:?}: the refusal names the lease the promotion heartbeat was asked for"
         );
-        assert_eq!(
-            crate::RocksDbWalletSecondary::primary_state(&wallet_path, Network::ZcashRegtest)?,
-            crate::WalletPrimaryState::Unpublished,
+        assert!(
+            !crate::RocksDbWalletSecondary::primary_is_ready(&wallet_path, Network::ZcashRegtest)?,
             "{target:?}"
         );
         Ok(())
@@ -6506,9 +6503,8 @@ mod tests {
             promotion_expiry,
             "{target:?}: the refusal names the lease the promotion heartbeat left"
         );
-        assert_eq!(
-            crate::RocksDbWalletSecondary::primary_state(&wallet_path, Network::ZcashRegtest)?,
-            crate::WalletPrimaryState::Unpublished,
+        assert!(
+            !crate::RocksDbWalletSecondary::primary_is_ready(&wallet_path, Network::ZcashRegtest)?,
             "{target:?}"
         );
         Ok(())
@@ -6561,11 +6557,11 @@ mod tests {
 
         assert!(source.armed.lock().is_none(), "{target:?}: the pause ran");
         let published =
-            crate::RocksDbWalletSecondary::primary_state(&wallet_path, Network::ZcashRegtest)?;
+            crate::RocksDbWalletSecondary::primary_is_ready(&wallet_path, Network::ZcashRegtest)?;
         assert_eq!(
-            matches!(published, crate::WalletPrimaryState::Ready),
+            published,
             target == ControlledTarget::Ready,
-            "{target:?}: {published:?}"
+            "{target:?}: {published}"
         );
         Ok(())
     }

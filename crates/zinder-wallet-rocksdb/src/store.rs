@@ -36,13 +36,12 @@ use zinder_wallet_projection::{
     WALLET_PROJECTION_STORE_IDENTITY, WALLET_STORE_CONTROL_KEY, WalletAddressBalance,
     WalletAddressTransaction, WalletAddressTransactionHistoryPage, WalletAddressTransactionKey,
     WalletAddressUnspentOutputKey, WalletAddressUnspentOutputsPage, WalletBlockHash,
-    WalletCanonicalSourceIdentity, WalletOutpointKey, WalletProjectionAccumulator,
-    WalletProjectionBuildAnchor, WalletProjectionBuildLease, WalletProjectionBuildLeaseRequest,
-    WalletProjectionBuildOwner, WalletProjectionBuildPlan, WalletProjectionBuildState,
-    WalletProjectionBuildTarget, WalletProjectionDigest, WalletProjectionDigestBuilder,
-    WalletProjectionFamilyRowCounts, WalletProjectionReadyEvidence, WalletProjectionRowFamily,
-    WalletReorgUndo, WalletSpentOutput, WalletStoreControlRecord, WalletStoredTransactionPosition,
-    WalletUnspentOutput, WalletUtxoSetSummary,
+    WalletCanonicalSourceIdentity, WalletOutpointKey, WalletProjectionBuildLease,
+    WalletProjectionBuildLeaseRequest, WalletProjectionBuildOwner, WalletProjectionBuildPlan,
+    WalletProjectionBuildState, WalletProjectionBuildTarget, WalletProjectionDigestBuilder,
+    WalletProjectionReadyEvidence, WalletProjectionRowFamily, WalletReorgUndo, WalletSpentOutput,
+    WalletStoreControlRecord, WalletStoredTransactionPosition, WalletUnspentOutput,
+    WalletUtxoSetSummary,
 };
 
 use crate::{
@@ -201,50 +200,6 @@ pub(crate) struct ValidatedRocksDbWalletBuild {
     lease: WalletProjectionBuildLease,
     publication: WalletProjectionReadyEvidence,
     validation_evidence: WalletColdValidationEvidence,
-}
-
-///
-/// READY evidence projects through its source tip with undo rows above its
-/// settled tip.
-pub(crate) trait ProjectedRowsEvidence {
-    /// Last canonical block the rows project.
-    fn projected_tip(&self) -> BlockId;
-    /// Settled boundary above which undo rows exist.
-    fn projected_settled_tip(&self) -> BlockId;
-    /// Ordered canonical-facts digest through the projected tip.
-    fn projected_sequence_digest(&self) -> CanonicalBlockFactsSequenceDigest;
-    /// Exact logical row counts by family.
-    fn projected_row_counts(&self) -> WalletProjectionFamilyRowCounts;
-    /// Display digest of the row accumulator.
-    fn projected_digest(&self) -> WalletProjectionDigest;
-    /// Full row accumulator.
-    fn projected_accumulator(&self) -> &WalletProjectionAccumulator;
-    /// Complete UTXO aggregate.
-    fn projected_utxo_summary(&self) -> &WalletUtxoSetSummary;
-}
-
-impl ProjectedRowsEvidence for WalletProjectionReadyEvidence {
-    fn projected_tip(&self) -> BlockId {
-        self.source_position.tip
-    }
-    fn projected_settled_tip(&self) -> BlockId {
-        self.settled_tip
-    }
-    fn projected_sequence_digest(&self) -> CanonicalBlockFactsSequenceDigest {
-        self.source_sequence_digest
-    }
-    fn projected_row_counts(&self) -> WalletProjectionFamilyRowCounts {
-        self.row_counts
-    }
-    fn projected_digest(&self) -> WalletProjectionDigest {
-        self.projection_digest
-    }
-    fn projected_accumulator(&self) -> &WalletProjectionAccumulator {
-        &self.projection_accumulator
-    }
-    fn projected_utxo_summary(&self) -> &WalletUtxoSetSummary {
-        &self.utxo_summary
-    }
 }
 
 /// Explicit bounded resources for one cold digest and row-count readback.
@@ -450,22 +405,8 @@ impl RocksDbWalletBuildStore {
         supported_reorg_depth: u32,
         resource_budget: RocksDbResourceBudget,
     ) -> Result<Self, RocksDbWalletError> {
-        Self::create_fresh_with_plan(
-            path.as_ref(),
-            network,
-            WalletProjectionBuildPlan::complete_history(target_source.source_position()),
-            supported_reorg_depth,
-            resource_budget,
-        )
-    }
-
-    pub(crate) fn create_fresh_with_plan(
-        path: &Path,
-        network: Network,
-        plan: WalletProjectionBuildPlan,
-        supported_reorg_depth: u32,
-        resource_budget: RocksDbResourceBudget,
-    ) -> Result<Self, RocksDbWalletError> {
+        let path = path.as_ref();
+        let plan = WalletProjectionBuildPlan::new(target_source.source_position());
         validate_resource_budget(resource_budget)?;
         if path.symlink_metadata().is_ok() {
             return Err(RocksDbWalletError::PathNotFresh {
@@ -957,8 +898,7 @@ impl ColdRocksDbWalletBuild {
                 reason: "cold validation requires a BUILDING control record",
             });
         };
-        if WalletProjectionBuildTarget::CanonicalSource(publication.source_position) != plan.target
-        {
+        if WalletProjectionBuildTarget::new(publication.source_position) != plan.target {
             return Err(RocksDbWalletError::AdmissionChanged {
                 reason: "published evidence differs from the BUILDING target",
             });
@@ -1015,15 +955,7 @@ impl ValidatedRocksDbWalletBuild {
             build_state: WalletProjectionBuildState::Ready(ready_evidence.clone()),
         };
         let persisted_lease = authorize_publication(&self.bounded_open, self.lease, now)?;
-        let WalletProjectionBuildAnchor::CanonicalSource { source, .. } =
-            persisted_lease.pinned_anchor()
-        else {
-            return Err(
-                RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
-                    reason: "READY publication requires a lease pinned to a canonical source",
-                },
-            );
-        };
+        let source = persisted_lease.pinned_anchor().source();
         if source != WalletCanonicalSourceIdentity::from_ready_evidence(&ready_evidence) {
             return Err(
                 RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
@@ -2358,12 +2290,10 @@ fn validate_lease_request(
             },
         );
     }
-    if let WalletProjectionBuildAnchor::CanonicalSource {
-        source,
-        retained_event_anchor,
-    } = anchor
-        && retained_event_anchor.earliest_retained_event_sequence()
-            > source.source_position().event_sequence
+    if anchor
+        .retained_event_anchor()
+        .earliest_retained_event_sequence()
+        > anchor.source().source_position().event_sequence
     {
         return Err(
             RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
@@ -2860,21 +2790,18 @@ fn require_address_index_covers_unspent_outputs(
     Ok(())
 }
 
-fn require_ready_evidence_matches_rows<Evidence>(
+fn require_ready_evidence_matches_rows(
     digest: WalletProjectionDigestBuilder,
-    evidence: &Evidence,
+    evidence: &WalletProjectionReadyEvidence,
     utxo_summary: &WalletUtxoSetSummary,
-) -> Result<(), RocksDbWalletError>
-where
-    Evidence: ProjectedRowsEvidence + ?Sized,
-{
+) -> Result<(), RocksDbWalletError> {
     let observed_row_counts = digest.row_counts();
     let observed_accumulator = digest.accumulator().clone();
     let observed_digest = digest.finish();
-    if observed_row_counts != evidence.projected_row_counts()
-        || observed_digest != evidence.projected_digest()
-        || observed_accumulator != *evidence.projected_accumulator()
-        || utxo_summary != evidence.projected_utxo_summary()
+    if observed_row_counts != evidence.row_counts
+        || observed_digest != evidence.projection_digest
+        || observed_accumulator != evidence.projection_accumulator
+        || utxo_summary != &evidence.utxo_summary
     {
         return Err(RocksDbWalletError::AdmissionChanged {
             reason: "READY evidence differs from cold wallet rows",
@@ -2904,17 +2831,14 @@ struct ValidatedBlockHashTable {
     unsettled_hashes: BTreeMap<BlockHeight, BlockHash>,
 }
 
-fn validate_block_hash_rows<Evidence>(
+fn validate_block_hash_rows(
     bounded_open: &BoundedRocksDbOpen,
-    evidence: &Evidence,
+    evidence: &WalletProjectionReadyEvidence,
     progress: Option<&BuildProgress>,
-) -> Result<ValidatedBlockHashTable, RocksDbWalletError>
-where
-    Evidence: ProjectedRowsEvidence + ?Sized,
-{
-    let settled_tip = evidence.projected_settled_tip();
-    let row_counts = evidence.projected_row_counts();
-    let projected_tip = evidence.projected_tip();
+) -> Result<ValidatedBlockHashTable, RocksDbWalletError> {
+    let settled_tip = evidence.settled_tip;
+    let row_counts = evidence.row_counts;
+    let projected_tip = evidence.source_position.tip;
     let family = column_family(bounded_open, BLOCK_HASH_BY_HEIGHT_COLUMN_FAMILY)?;
     let mut digest = WalletProjectionDigestBuilder::new();
     let mut count = 0_u64;
@@ -3001,19 +2925,16 @@ fn validate_publication_rows_by_readback(
     validate_ready_rows_by_readback(bounded_open, network, publication, config)
 }
 
-fn validate_ready_rows_by_readback<Evidence>(
+fn validate_ready_rows_by_readback(
     bounded_open: &BoundedRocksDbOpen,
     network: Network,
-    evidence: &Evidence,
+    evidence: &WalletProjectionReadyEvidence,
     config: WalletColdValidationConfig<'_>,
-) -> Result<WalletColdValidationEvidence, RocksDbWalletError>
-where
-    Evidence: ProjectedRowsEvidence + ?Sized,
-{
-    let counts = evidence.projected_row_counts();
+) -> Result<WalletColdValidationEvidence, RocksDbWalletError> {
+    let counts = evidence.row_counts;
     require_address_index_covers_unspent_outputs(&counts)?;
     let expected_undo = SharedExpectedReorgUndoSuffix::new(ExpectedReorgUndoSuffix::new(
-        evidence.projected_settled_tip(),
+        evidence.settled_tip,
         counts.reorg_undo_count,
         config.max_accounted_reorg_undo_bytes,
     )?);
@@ -3051,9 +2972,9 @@ where
         bounded_open,
         &mut digest,
         counts.reorg_undo_count,
-        evidence.projected_tip(),
-        evidence.projected_settled_tip(),
-        evidence.projected_sequence_digest(),
+        evidence.source_position.tip,
+        evidence.settled_tip,
+        evidence.source_sequence_digest,
         &expected_undo.undo_by_height,
         config.progress,
     )?;
@@ -5738,13 +5659,12 @@ mod tests {
             let directory = TempDir::new()?;
             let wallet_path = directory.path().join("wallet");
             let expires_at = lease_until(COLD_VALIDATION_START, COLD_VALIDATION_LEASE);
-            let plan = WalletProjectionBuildPlan::complete_history(source_position());
             let request = test_lease_request_until(expires_at);
             let publication = evidence;
-            let build_store = RocksDbWalletBuildStore::create_fresh_with_plan(
+            let build_store = RocksDbWalletBuildStore::create_fresh(
                 &wallet_path,
                 Network::ZcashRegtest,
-                plan,
+                request.pinned_anchor().source(),
                 fixture.supported_reorg_depth,
                 RocksDbResourceBudget::for_local_tests(),
             )?;

@@ -33,7 +33,7 @@ use zinder_wallet_projection::{
 };
 
 use crate::store::{
-    BLOCK_HASH_BY_HEIGHT_COLUMN_FAMILY, ProjectedRowsEvidence, REORG_UNDO_COLUMN_FAMILY,
+    BLOCK_HASH_BY_HEIGHT_COLUMN_FAMILY, REORG_UNDO_COLUMN_FAMILY,
     TRANSPARENT_ADDRESS_BALANCE_COLUMN_FAMILY, TRANSPARENT_ADDRESS_TRANSACTION_COLUMN_FAMILY,
     TRANSPARENT_SPENT_OUTPUT_COLUMN_FAMILY, TRANSPARENT_UNSPENT_OUTPUT_BY_ADDRESS_COLUMN_FAMILY,
     TRANSPARENT_UNSPENT_OUTPUT_COLUMN_FAMILY, column_family, decode_only_control,
@@ -1192,15 +1192,12 @@ impl<'store> WalletTransitionPlanner<'store> {
         )
     }
 
-    fn from_base<Base>(
+    fn from_base(
         bounded_open: &'store BoundedRocksDbOpen,
         control: &WalletStoreControlRecord,
-        base: &Base,
+        base: &WalletProjectionReadyEvidence,
         max_logical_bytes: u64,
-    ) -> Self
-    where
-        Base: ProjectedRowsEvidence + ?Sized,
-    {
+    ) -> Self {
         Self {
             bounded_open,
             overlay: BTreeMap::new(),
@@ -1208,14 +1205,14 @@ impl<'store> WalletTransitionPlanner<'store> {
             durable_point_reads: 0,
             logical_bytes: TransitionLogicalByteAccounting::new(max_logical_bytes),
             accumulator: WalletProjectionDigestBuilder::from_parts(
-                base.projected_accumulator().clone(),
-                base.projected_row_counts(),
+                base.projection_accumulator.clone(),
+                base.row_counts,
             ),
-            accumulator_row_counts: base.projected_row_counts(),
-            utxo_summary: base.projected_utxo_summary().clone(),
-            current_tip: base.projected_tip(),
-            settled_tip: base.projected_settled_tip(),
-            source_sequence_digest: base.projected_sequence_digest(),
+            accumulator_row_counts: base.row_counts,
+            utxo_summary: base.utxo_summary.clone(),
+            current_tip: base.source_position.tip,
+            settled_tip: base.settled_tip,
+            source_sequence_digest: base.source_sequence_digest,
             supported_reorg_depth: control.supported_reorg_depth,
             network: control.network,
         }
