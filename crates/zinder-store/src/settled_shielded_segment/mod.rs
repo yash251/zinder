@@ -38,11 +38,9 @@ use std::{io, path::Path};
 use thiserror::Error;
 use zinder_core::{BlockHeight, BlockId, Network};
 
-pub use format::{
-    DEFAULT_MAX_SLAB_BYTES as DEFAULT_SETTLED_SHIELDED_SEGMENT_MAX_SLAB_BYTES,
-    ShieldedSegmentHeader,
-};
+pub use format::ShieldedSegmentHeader;
 pub(crate) use format::{
+    DEFAULT_MAX_SLAB_BYTES as DEFAULT_SETTLED_SHIELDED_SEGMENT_MAX_SLAB_BYTES,
     FRAME_PREFIX_LEN as SHIELDED_FRAME_PREFIX_LEN, HEADER_LEN as SHIELDED_HEADER_LEN,
     MAX_SLAB_BYTES as MAX_SHIELDED_SLAB_BYTES, ROW_INDEX_ENTRY_LEN as SHIELDED_ROW_INDEX_ENTRY_LEN,
     TRAILER_LEN as SHIELDED_TRAILER_LEN,
@@ -54,18 +52,18 @@ pub use reader::{
     ShieldedRangePlan, ShieldedReadScratch, ShieldedReadStep, ShieldedSlabDecodeRequest,
     VerifiedShieldedIndexSlice,
 };
-pub(crate) use wire_projection::synthesize_empty_nullifier_payload;
-pub use wire_projection::{
-    is_passthrough_shielded_block_wire, project_shielded_block_wire,
-    project_shielded_block_wire_with_scratch,
+#[cfg(test)]
+pub(crate) use wire_projection::{is_passthrough_shielded_block_wire, project_shielded_block_wire};
+pub(crate) use wire_projection::{
+    project_shielded_block_wire_with_scratch, synthesize_empty_nullifier_payload,
 };
 pub use writer::SettledShieldedSegmentWriter;
 
 /// Magic header identifying the `ZSHRNG02` settled shielded segment format.
-pub const SETTLED_SHIELDED_SEGMENT_MAGIC: &[u8; 8] = b"ZSHRNG02";
+pub(crate) const SETTLED_SHIELDED_SEGMENT_MAGIC: &[u8; 8] = b"ZSHRNG02";
 
 /// Maximum encoded protobuf payload length accepted for a single block (`16 MiB`).
-pub const SETTLED_SHIELDED_SEGMENT_MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const SETTLED_SHIELDED_SEGMENT_MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Header segment flag bit reserved for a future `shifted_epk` sidecar.
 pub const SEGMENT_FLAG_RESERVED_SHIFTED_EPK: u16 = 0x0002;
@@ -86,7 +84,7 @@ pub enum SettledShieldedSegmentError {
     /// Trailer, index digest, payload digest, `fs-verity`, or wire payload check failed.
     #[error("settled shielded segment payload integrity error: {0}")]
     PayloadIntegrity(String),
-    /// Single block payload exceeded [`SETTLED_SHIELDED_SEGMENT_MAX_PAYLOAD_BYTES`].
+    /// Single block payload exceeded `SETTLED_SHIELDED_SEGMENT_MAX_PAYLOAD_BYTES`.
     #[error(
         "block {} shielded payload ({payload_bytes} bytes) exceeds limit ({max_bytes} bytes)",
         block_height.value()

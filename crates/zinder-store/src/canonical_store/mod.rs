@@ -35,7 +35,6 @@ mod secondary;
 #[cfg(test)]
 mod secondary_tests;
 mod served_tree_state;
-mod settled_prefix;
 pub(crate) mod settled_segments;
 mod stored_set;
 #[cfg(test)]
@@ -92,9 +91,8 @@ pub use construction_manifest::{
     CANONICAL_CONSTRUCTION_MANIFEST_FORMAT_VERSION, CanonicalConstructionManifestBinding,
 };
 pub use displaced_archive::{
-    ArchivedDisplacedBlockSummary, DisplacedBlockCursor, DisplacedBlockPage,
-    DisplacedBlockSummaryPage, DisplacedFinalRootPage, DisplacedFinalRootSearch,
-    DisplacedRootCursor,
+    ArchivedDisplacedBlockSummary, DisplacedBlockCursor, DisplacedBlockSummaryPage,
+    DisplacedFinalRootPage, DisplacedRootCursor,
 };
 pub use encoded_compact_range::{
     EncodedCompactBlockLink, EncodedCompactBlockOutput, EncodedCompactBlockPayload,
@@ -825,22 +823,6 @@ pub enum CanonicalStoreError {
     MissingLiveTailReplay {
         /// Height whose live-tail replay row was absent.
         height: BlockHeight,
-    },
-
-    /// A settled-prefix checkpoint was requested outside the settled range.
-    #[error(
-        "canonical settled prefix through height {} is unavailable: the store settles heights {} through {}",
-        .height.value(),
-        .first_retained_height.value(),
-        .settled_tip_height.value()
-    )]
-    SettledPrefixUnavailable {
-        /// Requested settled height.
-        height: BlockHeight,
-        /// First retained block height of the store.
-        first_retained_height: BlockHeight,
-        /// Settled tip height of the store's admitted READY fence.
-        settled_tip_height: BlockHeight,
     },
 
     /// A persisted canonical block replay row is malformed or mis-keyed.

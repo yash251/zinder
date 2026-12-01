@@ -993,14 +993,6 @@ impl WalletProjectionReplaySource for SchemaVersionMismatchReplaySource<'_> {
         self.scan_invocations.fetch_add(1, Ordering::Relaxed);
         Err(CanonicalStoreError::ReplayCancelled)
     }
-
-    fn wallet_projection_settled_prefix(
-        &self,
-        _height: BlockHeight,
-    ) -> Result<zinder_store::CanonicalSequenceCheckpoint, CanonicalStoreError> {
-        self.scan_invocations.fetch_add(1, Ordering::Relaxed);
-        Err(CanonicalStoreError::ReplayCancelled)
-    }
 }
 
 fn schema_version_mismatch_source<'a>(

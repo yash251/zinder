@@ -60,7 +60,7 @@ const CHAIN_METADATA_TAG_IRONWOOD: u32 = 3;
 
 const EMPTY_CHAIN_METADATA_WIRE: [u8; 2] = [0x42, 0x00];
 
-/// Selection flags controlling how [`splice_compact_block_wire`] merges
+/// Selection flags controlling how `splice_compact_block_wire` merges
 /// `ZSTSUP01` Tag-1 supplements onto a `ZSHRNG02` `CompactBlock`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CompactBlockSpliceSelection {
@@ -193,7 +193,7 @@ impl BlockHeaderPresence {
 ///
 /// The emitted `vtx` entries are strictly ordered by ascending `CompactTx.index`
 /// and are byte-identical to `prost` encoding of [`CompactBlockArtifact`].
-pub fn splice_compact_block_wire(
+pub(crate) fn splice_compact_block_wire(
     shielded_payload: &[u8],
     transparent_supplement: &[CompactTransparentSupplementTx],
     selection: CompactBlockSpliceSelection,

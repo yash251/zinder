@@ -34,11 +34,11 @@ pub const SUPPLEMENT_SEGMENT_DIR: &str = "supplement";
 pub const RAW_BLOCK_SEGMENT_DIR: &str = "raw_block";
 
 /// Canonical filename extension for `ZSHRNG02` segments.
-pub const SHIELDED_SEGMENT_EXT: &str = "zshrng02";
+pub(crate) const SHIELDED_SEGMENT_EXT: &str = "zshrng02";
 /// Canonical filename extension for `ZSTSUP01` segments.
-pub const SUPPLEMENT_SEGMENT_EXT: &str = "zstsup01";
+pub(crate) const SUPPLEMENT_SEGMENT_EXT: &str = "zstsup01";
 /// Canonical filename extension for `ZSBLKB01` segments.
-pub const RAW_BLOCK_SEGMENT_EXT: &str = "zsblkb01";
+pub(crate) const RAW_BLOCK_SEGMENT_EXT: &str = "zsblkb01";
 
 /// Filename of the atomic JSON manifest enumerating pinned settled segments.
 pub const SEGMENTS_MANIFEST_FILE_NAME: &str = "segments-manifest.json";

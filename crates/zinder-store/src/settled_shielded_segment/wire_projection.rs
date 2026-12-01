@@ -179,7 +179,8 @@ pub(super) fn synthesize_empty_nullifier_block(
 /// fields or unexpected transparent tags, or
 /// [`SettledShieldedSegmentError::InvalidFormat`] if the framed message exceeds
 /// the 4 GiB gRPC length prefix.
-pub fn project_shielded_block_wire(
+#[cfg(test)]
+pub(crate) fn project_shielded_block_wire(
     raw_payload: &[u8],
     selection: ShieldedProjectionSelection,
     out: &mut Vec<u8>,
@@ -197,7 +198,7 @@ pub fn project_shielded_block_wire(
 /// fields or unexpected transparent tags, or
 /// [`SettledShieldedSegmentError::InvalidFormat`] if the framed message exceeds
 /// the 4 GiB gRPC length prefix.
-pub fn project_shielded_block_wire_with_scratch(
+pub(crate) fn project_shielded_block_wire_with_scratch(
     raw_payload: &[u8],
     selection: ShieldedProjectionSelection,
     out: &mut Vec<u8>,
@@ -215,7 +216,8 @@ pub fn project_shielded_block_wire_with_scratch(
 ///
 /// Returns [`SettledShieldedSegmentError::PayloadIntegrity`] if any visited
 /// wire tag, varint, or length-delimited field in `raw_payload` is malformed.
-pub fn is_passthrough_shielded_block_wire(
+#[cfg(test)]
+pub(crate) fn is_passthrough_shielded_block_wire(
     raw_payload: &[u8],
     selection: ShieldedProjectionSelection,
 ) -> Result<bool, SettledShieldedSegmentError> {

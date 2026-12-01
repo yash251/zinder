@@ -38,12 +38,12 @@ use std::{io, path::Path};
 use thiserror::Error;
 use zinder_core::{BlockHeight, BlockId, Network};
 
+pub use format::SupplementSegmentHeader;
 pub(crate) use format::{
-    CHUNK_INDEX_ENTRY_LEN as SUPPLEMENT_CHUNK_INDEX_ENTRY_LEN, HEADER_LEN as SUPPLEMENT_HEADER_LEN,
-    ROW_INDEX_ENTRY_LEN as SUPPLEMENT_ROW_INDEX_ENTRY_LEN, TRAILER_LEN as SUPPLEMENT_TRAILER_LEN,
-};
-pub use format::{
-    DEFAULT_MAX_BYTES as DEFAULT_SETTLED_SUPPLEMENT_SEGMENT_MAX_BYTES, SupplementSegmentHeader,
+    CHUNK_INDEX_ENTRY_LEN as SUPPLEMENT_CHUNK_INDEX_ENTRY_LEN,
+    DEFAULT_MAX_BYTES as DEFAULT_SETTLED_SUPPLEMENT_SEGMENT_MAX_BYTES,
+    HEADER_LEN as SUPPLEMENT_HEADER_LEN, ROW_INDEX_ENTRY_LEN as SUPPLEMENT_ROW_INDEX_ENTRY_LEN,
+    TRAILER_LEN as SUPPLEMENT_TRAILER_LEN,
 };
 pub(crate) use reader::SupplementSpliceRequest;
 pub use reader::{
@@ -61,26 +61,24 @@ pub use section::{
     CompactTransparentSupplementTx, ExplicitTransparentFacts, SupplementShieldedAnchors,
     SupplementTxFeeAndBurn, reconstruct_canonical_block_facts,
 };
-pub use wire_splice::{
-    CompactBlockSpliceSelection, reconstruct_compact_block_artifact, splice_compact_block_wire,
-};
+pub use wire_splice::{CompactBlockSpliceSelection, reconstruct_compact_block_artifact};
 pub(crate) use wire_splice::{
-    reconstruct_compact_block_from_proto, validate_and_inspect_shielded_block_wire,
-    validate_shielded_block_wire,
+    reconstruct_compact_block_from_proto, splice_compact_block_wire,
+    validate_and_inspect_shielded_block_wire, validate_shielded_block_wire,
 };
 pub use writer::{SettledSupplementSegmentWriteOptions, SettledSupplementSegmentWriter};
 
 /// Magic header identifying the `ZSTSUP01` settled supplement segment format.
-pub const SETTLED_SUPPLEMENT_SEGMENT_MAGIC: &[u8; 8] = b"ZSTSUP01";
+pub(crate) const SETTLED_SUPPLEMENT_SEGMENT_MAGIC: &[u8; 8] = b"ZSTSUP01";
 
 /// Maximum uncompressed payload length accepted for a single block (`16 MiB`).
-pub const SETTLED_SUPPLEMENT_SEGMENT_MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const SETTLED_SUPPLEMENT_SEGMENT_MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
 
 /// Default number of contiguous blocks grouped into one compressed chunk.
 pub const SETTLED_SUPPLEMENT_DEFAULT_CHUNK_BLOCKS: u16 = 16;
 
 /// Maximum supported number of blocks per chunk (`255 * 16 MiB <= u32::MAX`).
-pub const SETTLED_SUPPLEMENT_MAX_CHUNK_BLOCKS: u16 = 255;
+pub(crate) const SETTLED_SUPPLEMENT_MAX_CHUNK_BLOCKS: u16 = 255;
 
 /// Compression codec identifier stored in the `ZSTSUP01` header.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

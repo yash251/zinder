@@ -11,16 +11,14 @@ mod contract_error;
 mod control;
 mod digest;
 mod rows;
-mod serial_oracle;
 
 pub use contract_error::WalletProjectionContractError;
 pub use control::{
     WalletCanonicalSourceIdentity, WalletProjectionBuildAnchor, WalletProjectionBuildLease,
     WalletProjectionBuildLeaseRequest, WalletProjectionBuildOwner, WalletProjectionBuildPlan,
     WalletProjectionBuildState, WalletProjectionBuildTarget, WalletProjectionDigest,
-    WalletProjectionEventCursor, WalletProjectionFamilyRowCounts, WalletProjectionFencedEvidence,
-    WalletProjectionReadyEvidence, WalletProjectionRetainedEventAnchor,
-    WalletProjectionSourcePosition, WalletSettledFence, WalletStoreControlRecord,
+    WalletProjectionEventCursor, WalletProjectionFamilyRowCounts, WalletProjectionReadyEvidence,
+    WalletProjectionRetainedEventAnchor, WalletProjectionSourcePosition, WalletStoreControlRecord,
     WalletUtxoSetSummary,
 };
 pub use digest::{
@@ -34,11 +32,13 @@ pub use rows::{
     WalletOutpointKey, WalletReorgUndo, WalletSpentOutput, WalletStoredTransactionPosition,
     WalletTransactionPosition, WalletUnspentOutput,
 };
-pub use serial_oracle::WalletProjectionSerialOracle;
 
 /// Physical wallet schema version under the clean `wallet` identity.
 ///
-/// Version 3 adds the FENCED control state and settled-prefix build targets.
+/// Version 3 tags the build state, build target, and lease anchor. Only the
+/// BUILDING (1) and READY (2) states and the canonical-source (1) target and
+/// anchor are admitted; any other tag, including the retired FENCED state (3)
+/// and settled-fence target and anchor (2), fails closed.
 pub const WALLET_PROJECTION_SCHEMA_VERSION: u16 = 3;
 
 /// Wallet projection row-value encoding version with source-bound reorg undo and
@@ -47,7 +47,7 @@ pub const WALLET_PROJECTION_VALUE_ENCODING_VERSION: u16 = 2;
 
 /// Version of the durable projection-build lease embedded in store control.
 ///
-/// Version 2 tags the pinned anchor as a canonical source or a settled fence.
+/// Version 2 tags the pinned anchor; only the canonical-source tag is admitted.
 pub const WALLET_PROJECTION_BUILD_LEASE_VERSION: u16 = 2;
 
 /// Canonical store schema admitted by this projection schema.

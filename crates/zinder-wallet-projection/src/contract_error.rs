@@ -211,12 +211,9 @@ pub enum WalletProjectionContractError {
     /// A retained event anchor follows the canonical anchor it is meant to resume from.
     #[error("wallet projection retained event anchor follows its canonical anchor")]
     WalletProjectionBuildLeaseRetainedEventAnchorMismatch,
-    /// READY or FENCED state must not retain a build lease after atomic promotion.
+    /// READY state must not retain a build lease after atomic promotion.
     #[error("published wallet projection control must not retain a build lease")]
     ReadyControlRetainsBuildLease,
-    /// A FENCED projection covers only settled blocks, so it holds no undo rows.
-    #[error("fenced wallet projection evidence must not count reorg-undo rows")]
-    FencedReorgUndoPresent,
 }
 
 pub(crate) fn encoded_len(

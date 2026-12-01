@@ -37,11 +37,9 @@ use std::{io, path::Path};
 use thiserror::Error;
 use zinder_core::{BlockHeight, BlockId, Network};
 
-pub use format::{
-    DEFAULT_MAX_SLAB_BYTES as DEFAULT_SETTLED_RAW_BLOCK_SEGMENT_MAX_SLAB_BYTES,
-    RawBlockSegmentHeader,
-};
+pub use format::RawBlockSegmentHeader;
 pub(crate) use format::{
+    DEFAULT_MAX_SLAB_BYTES as DEFAULT_SETTLED_RAW_BLOCK_SEGMENT_MAX_SLAB_BYTES,
     FRAME_PREFIX_LEN as RAW_FRAME_PREFIX_LEN, HEADER_LEN as RAW_HEADER_LEN,
     MAX_COMPRESSED_PAYLOAD_BYTES as MAX_RAW_COMPRESSED_PAYLOAD_BYTES,
     MAX_SEGMENT_TX_ENTRIES as MAX_RAW_SEGMENT_TX_ENTRIES, MAX_SLAB_BYTES as MAX_RAW_SLAB_BYTES,
@@ -56,10 +54,10 @@ pub use reader::{
 pub use writer::SettledRawBlockSegmentWriter;
 
 /// Magic header identifying the `ZSBLKB01` settled raw block segment format.
-pub const SETTLED_RAW_BLOCK_SEGMENT_MAGIC: &[u8; 8] = b"ZSBLKB01";
+pub(crate) const SETTLED_RAW_BLOCK_SEGMENT_MAGIC: &[u8; 8] = b"ZSBLKB01";
 
 /// Maximum uncompressed consensus raw block length accepted for one block (`16 MiB`).
-pub const SETTLED_RAW_BLOCK_SEGMENT_MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const SETTLED_RAW_BLOCK_SEGMENT_MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
 
 /// Errors returned while writing, admitting, or reading a `ZSBLKB01` segment.
 #[derive(Debug, Error)]
@@ -78,7 +76,7 @@ pub enum SettledRawBlockSegmentError {
     /// digest, codec decode, or `fs-verity` measurement failed.
     #[error("settled raw block segment payload integrity error: {0}")]
     PayloadIntegrity(String),
-    /// Single block raw payload exceeded [`SETTLED_RAW_BLOCK_SEGMENT_MAX_BLOCK_BYTES`].
+    /// Single block raw payload exceeded `SETTLED_RAW_BLOCK_SEGMENT_MAX_BLOCK_BYTES`.
     #[error(
         "block {} raw payload ({payload_bytes} bytes) exceeds limit ({max_bytes} bytes)",
         block_height.value()

@@ -133,30 +133,6 @@ pub enum RocksDbWalletError {
         /// Rejected store path.
         path: PathBuf,
     },
-    /// A READY, following, query, or recovery open encountered a store that
-    /// covers only a settled prefix and records no canonical epoch or event.
-    #[error(
-        "wallet RocksDB store {path} is FENCED at settled height {fence_height}: it records no canonical epoch or chain event, so it cannot be served, followed, or backed up; advance it to READY with RocksDbWalletFencedStore::advance_to_ready, or build a READY wallet in a fresh path"
-    )]
-    StoreFenced {
-        /// Rejected store path.
-        path: PathBuf,
-        /// Last canonical height the store projects.
-        fence_height: u32,
-    },
-    /// The canonical view has not settled through a wallet's recorded fence yet.
-    ///
-    /// The wallet is unchanged. A lagging canonical secondary can catch up and
-    /// pass; a canonical store that was rebuilt to a shorter history cannot.
-    #[error(
-        "canonical store has settled only through height {canonical_settled_height}, below the wallet's settled fence at height {fence_height}; wait for the canonical store to settle through the fence"
-    )]
-    SettledFenceNotYetSettled {
-        /// Height of the wallet's recorded fence.
-        fence_height: u32,
-        /// Settled tip height of the canonical view that was checked.
-        canonical_settled_height: u32,
-    },
     /// A synchronous wallet publication may have reached disk without confirmation.
     ///
     /// The write itself failed or its control readback did not confirm it, so
@@ -171,80 +147,6 @@ pub enum RocksDbWalletError {
         /// Write or readback failure that left the outcome unknown.
         #[source]
         source: Box<Self>,
-    },
-    /// A FENCED handle saw an unconfirmed publication and no longer matches disk.
-    #[error(
-        "this FENCED wallet handle saw an unconfirmed publication and may lag the durable store; drop it and reopen the wallet store"
-    )]
-    FencedHandleStale,
-    /// The READY write landed, but the writer's retention of its event may
-    /// have lapsed across the write.
-    ///
-    /// The store is READY on disk. Following resumes from its event when the
-    /// writer still retains it; otherwise the projector stops with
-    /// `WalletRebuildRequired`, and the operator rebuilds the wallet.
-    #[error(
-        "the wallet store is now READY, but the canonical writer's retention of its event is not proven across the READY write: {reason}; the writer may have pruned history the wallet follows from, so reopen the store for following, and rebuild it if following reports an expired event cursor"
-    )]
-    ReadyHandoffRetentionLapsed {
-        /// Why continuity across the write is not proven.
-        reason: &'static str,
-        /// Renewal failure observed after the READY write, if one occurred.
-        #[source]
-        source: Option<Box<Self>>,
-    },
-    /// The current canonical writer did not admit a READY handoff.
-    #[error("the current canonical writer does not admit the READY handoff: {reason}")]
-    ReadyHandoffNotAdmitted {
-        /// Exact admission failure.
-        reason: &'static str,
-    },
-    /// The current canonical writer refused to retain or renew the handoff's event.
-    #[error("the current canonical writer refused to retain or renew the READY handoff's event")]
-    ReadyHandoffRetention {
-        /// Canonical retention failure.
-        #[source]
-        source: CanonicalStoreError,
-    },
-    /// A fenced advance named a target above the canonical settled tip.
-    #[error(
-        "fenced wallet advance target height {target_height} lies above the canonical settled tip at height {canonical_settled_height}; no step was written"
-    )]
-    AdvanceTargetNotSettled {
-        /// Requested settled fence height.
-        target_height: u32,
-        /// Settled tip height of the canonical view that was checked.
-        canonical_settled_height: u32,
-    },
-    /// The canonical unsettled suffix exceeds the caller's per-transition block limit.
-    #[error(
-        "the READY handoff must apply {unsettled_blocks} unsettled blocks in one transition, more than max_transition_blocks ({max_transition_blocks}); raise the limit, and the wallet stays FENCED meanwhile"
-    )]
-    ReadyHandoffExceedsTransitionBlocks {
-        /// Blocks between the canonical settled and visible tips.
-        unsettled_blocks: u32,
-        /// The caller's per-transition block limit.
-        max_transition_blocks: u32,
-    },
-    /// The canonical unsettled suffix exceeds the undo depth a READY handoff
-    /// would record.
-    #[error(
-        "the READY handoff needs undo rows for {unsettled_blocks} unsettled blocks, more than the undo depth it would record ({supported_reorg_depth}), the deeper of the writer's reorg window and the wallet's depth; raise the wallet's depth with RocksDbWalletFencedStore::raise_supported_reorg_depth, and the wallet stays FENCED meanwhile"
-    )]
-    ReadyHandoffExceedsUndoDepth {
-        /// Blocks between the canonical settled and visible tips.
-        unsettled_blocks: u32,
-        /// The deeper of the writer's reorg window and the wallet's recorded
-        /// undo depth.
-        supported_reorg_depth: u32,
-    },
-    /// The canonical store does not attest a wallet's recorded settled fence.
-    #[error(
-        "the canonical store does not attest the wallet's settled fence at height {fence_height}: its settled prefix through that height differs from the one the wallet recorded; use the canonical store the wallet was built from, or build a new wallet in a fresh path"
-    )]
-    SettledFenceMismatch {
-        /// Height of the wallet's recorded fence.
-        fence_height: u32,
     },
     /// The admitted store belongs to a different network.
     #[error("wallet RocksDB network mismatch; expected {expected:?}, observed {observed:?}")]

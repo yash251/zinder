@@ -9,40 +9,35 @@ use std::{
 };
 
 use zinder_core::{
-    BlockHeight, BlockId, CanonicalBlockFactsSequenceDigest,
-    CanonicalBlockFactsSequenceDigestVersion, Network, UnixTimestampMillis,
+    BlockId, CanonicalBlockFactsSequenceDigest, CanonicalBlockFactsSequenceDigestVersion, Network,
+    UnixTimestampMillis,
 };
 use zinder_rocksdb_bulk_load::{VariableValueSortDurations, VariableValueSortEvidence};
 use zinder_store::{
-    CanonicalReplayScan, CanonicalReplaySliceSource, CanonicalSequenceCheckpoint,
-    CanonicalStoreError, CanonicalStoreReadyEvidence, ObservedCanonicalReplaySequence,
-    RocksDbCanonicalSecondary, RocksDbCanonicalStore, RocksDbResourceBudget,
+    CanonicalReplayScan, CanonicalReplaySliceSource, CanonicalStoreError,
+    CanonicalStoreReadyEvidence, RocksDbCanonicalSecondary, RocksDbCanonicalStore,
+    RocksDbResourceBudget,
 };
 use zinder_wallet_projection::{
     WalletCanonicalSourceIdentity, WalletProjectionAccumulator, WalletProjectionBuildAnchor,
     WalletProjectionBuildLease, WalletProjectionBuildLeaseRequest, WalletProjectionBuildOwner,
     WalletProjectionBuildPlan, WalletProjectionDigest, WalletProjectionFamilyRowCounts,
-    WalletProjectionFencedEvidence, WalletProjectionReadyEvidence,
-    WalletProjectionRetainedEventAnchor, WalletProjectionSourcePosition, WalletSettledFence,
-    WalletUtxoSetSummary,
+    WalletProjectionReadyEvidence, WalletProjectionRetainedEventAnchor,
+    WalletProjectionSourcePosition, WalletUtxoSetSummary,
 };
 
 use crate::{
-    RocksDbWalletBuildStore, RocksDbWalletError, RocksDbWalletFencedStore, RocksDbWalletStore,
+    RocksDbWalletBuildStore, RocksDbWalletError, RocksDbWalletStore,
     build_lock::WalletBuildLock,
     lease_renewal::{
         AppliedHeartbeat, BuildProgress, BuildSupervision, LeaseClock, LeaseRenewal,
         SystemLeaseClock, name_expired_phase,
     },
     projection_load::{
-        DEFAULT_CANONICAL_SCAN_CHUNK_BLOCKS, PreparedWalletProjectionLoad, ReplayFence,
-        WalletProjectionLoadConfig, verify_settled_prefix_replay,
-        write_projection_ssts_from_source,
+        DEFAULT_CANONICAL_SCAN_CHUNK_BLOCKS, PreparedWalletProjectionLoad,
+        WalletProjectionLoadConfig, write_projection_ssts_from_source,
     },
-    store::{
-        MIN_ROWS_PER_SCAN_RANGE, PublishedWalletBuild, RocksDbWalletBuilder,
-        WalletBuildPublication, WalletColdValidationConfig,
-    },
+    store::{MIN_ROWS_PER_SCAN_RANGE, RocksDbWalletBuilder, WalletColdValidationConfig},
 };
 
 const DEFAULT_BUILD_LEASE_DURATION_MILLIS: u64 = 60 * 60 * 1000;
@@ -74,24 +69,9 @@ pub trait WalletProjectionReplaySource: Sync {
 
     /// Returns a `Sync` slice source for concurrent height-chunk canonical
     /// replay scanning, or `None` to fall back to [`Self::wallet_projection_scan`].
-    ///
-    /// Settled-fence builds require a slice source and fail without one.
     fn wallet_projection_slice_source(&self) -> Option<CanonicalReplaySliceSource<'_>> {
         None
     }
-
-    /// Returns the authenticated sequence checkpoint through one settled height.
-    ///
-    /// Implementations derive it from the canonical store's persisted settled
-    /// checkpoints, never from rows the wallet has already read. This method
-    /// has no default, so every implementor must provide it, including one
-    /// that serves only READY builds; such an implementor may return
-    /// [`CanonicalStoreError::SettledPrefixUnavailable`] for every height,
-    /// which refuses settled-fence builds against it.
-    fn wallet_projection_settled_prefix(
-        &self,
-        height: BlockHeight,
-    ) -> Result<CanonicalSequenceCheckpoint, CanonicalStoreError>;
 }
 
 /// Observable point at which a long-running fixed-tip build may renew its lease.
@@ -114,10 +94,9 @@ pub enum WalletBuildLeasePhase {
     ProjectionRowsLoaded,
     /// Cold row validation is running and making progress.
     ColdValidationInProgress,
-    /// Independent cold validation has bound publishable READY or FENCED
-    /// evidence.
+    /// Independent cold validation has bound publishable READY evidence.
     ColdValidationComplete,
-    /// Last caller hook before the lease-guarded READY or FENCED publication.
+    /// Last caller hook before the lease-guarded READY publication.
     ///
     /// Callers that own the canonical writer should use
     /// [`validate_wallet_projection_pre_promotion_fence`] from this phase to
@@ -328,13 +307,6 @@ impl WalletProjectionReplaySource for RocksDbCanonicalStore {
     fn wallet_projection_slice_source(&self) -> Option<CanonicalReplaySliceSource<'_>> {
         Some(self.canonical_replay_slice_source())
     }
-
-    fn wallet_projection_settled_prefix(
-        &self,
-        height: BlockHeight,
-    ) -> Result<CanonicalSequenceCheckpoint, CanonicalStoreError> {
-        self.settled_prefix_checkpoint(height)
-    }
 }
 
 impl WalletProjectionReplaySource for RocksDbCanonicalSecondary {
@@ -353,24 +325,15 @@ impl WalletProjectionReplaySource for RocksDbCanonicalSecondary {
     fn wallet_projection_slice_source(&self) -> Option<CanonicalReplaySliceSource<'_>> {
         Some(self.canonical_replay_slice_source())
     }
-
-    fn wallet_projection_settled_prefix(
-        &self,
-        height: BlockHeight,
-    ) -> Result<CanonicalSequenceCheckpoint, CanonicalStoreError> {
-        self.settled_prefix_checkpoint(height)
-    }
 }
 
 /// Verifies that a canonical source still matches a build lease immediately before publication.
 ///
 /// Invoke this from the [`WalletBuildLeasePhase::BeforePromotion`] heartbeat
-/// when the caller can query the canonical writer's current fence. A lease
-/// pinned to a canonical source requires the source's exact READY fence. A
-/// lease pinned to a settled fence requires only that the source still
-/// attests that settled prefix, so a canonical tip that advanced during the
-/// build passes. A mismatch rejects publication before the wallet control
-/// record changes.
+/// when the caller can query the canonical writer's current fence. The lease
+/// is pinned to a canonical source and requires the source's exact READY
+/// fence. A mismatch rejects publication before the wallet control record
+/// changes.
 ///
 /// The check reads only `canonical_store`. When that is a pinned secondary,
 /// it proves the fence against the pinned view, not the current writer.
@@ -397,9 +360,6 @@ where
                 });
             }
             Ok(())
-        }
-        WalletProjectionBuildAnchor::SettledFence(fence) => {
-            validate_wallet_settled_fence(canonical_store, lease.network(), fence)
         }
         _ => Err(RocksDbWalletError::CanonicalSourceFenceMismatch {
             reason: "unsupported projection build anchor",
@@ -761,34 +721,6 @@ pub struct RocksDbWalletBuildOutcome {
     pub report: RocksDbWalletBuildReport,
 }
 
-/// Measured evidence from one completed settled-fence wallet build.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RocksDbWalletFencedBuildReport {
-    /// Authenticated settled prefix the published store projects.
-    pub fence: WalletSettledFence,
-    /// Digest of all wallet row families.
-    pub projection_digest: WalletProjectionDigest,
-    /// Exact row counts published by FENCED.
-    pub row_counts: WalletProjectionFamilyRowCounts,
-    /// Exact current transparent UTXO aggregate.
-    pub utxo_summary: WalletUtxoSetSummary,
-    /// Canonical blocks consumed by the replay scan.
-    pub scanned_block_count: u64,
-    /// Logical durable key and value bytes emitted across all families.
-    pub logical_row_bytes: u64,
-    /// Phase-level wall-clock timings. `ready_publication` times the FENCED
-    /// publication.
-    pub phase_durations: WalletBuildPhaseDurations,
-}
-
-/// FENCED store and its measured fresh-build evidence.
-pub struct RocksDbWalletFencedBuildOutcome {
-    /// Published FENCED wallet store, owned by the caller for advancing.
-    pub store: RocksDbWalletFencedStore,
-    /// Exact logical and timing evidence from construction.
-    pub report: RocksDbWalletFencedBuildReport,
-}
-
 /// Exact durable capability that must be cleared when an unpublished build fails.
 ///
 /// The cleanup intentionally reopens through [`RocksDbWalletBuildStore`] and
@@ -1047,367 +979,60 @@ where
             },
         );
     }
-    match build_fresh_wallet(
+    build_fresh_wallet(
         canonical_store,
         wallet_path.as_ref(),
         options,
         lease_request,
         observers,
-    )? {
-        FreshBuildOutcome::Ready(outcome) => Ok(outcome),
-        FreshBuildOutcome::Fenced(_) => Err(RocksDbWalletError::AdmissionChanged {
-            reason: "a canonical-source build published FENCED state",
-        }),
-    }
-}
-
-/// Builds a fresh wallet store that projects one settled canonical prefix.
-///
-/// `fence_height` must be at or below the canonical settled tip. The canonical
-/// store authenticates the prefix through that height from its persisted
-/// settled checkpoints, and the build publishes a FENCED store: complete
-/// through the fence but with no canonical epoch or chain event, so READY,
-/// following, query, and recovery opens refuse it until
-/// [`RocksDbWalletFencedStore::advance_to_ready`] records them. The target
-/// path must not exist.
-///
-/// The build attests the fence against `canonical_store` alone, both before
-/// it starts and before it publishes. A caller that passes a pinned canonical
-/// secondary gets a fence attested by that pinned view, even if the
-/// configured canonical store is replaced while the build runs. Admission
-/// against the current canonical writer belongs to the caller, from the
-/// [`WalletBuildLeasePhase::BeforePromotion`] heartbeat of
-/// [`build_wallet_at_settled_fence_with_lease_and_heartbeat`]. Every later
-/// [`RocksDbWalletFencedStore::open`] attests the fence again against the
-/// canonical store it is given, so a fence the current store does not attest
-/// is refused there.
-pub fn build_wallet_at_settled_fence<Source>(
-    canonical_store: &Source,
-    wallet_path: impl AsRef<Path>,
-    options: RocksDbWalletBuildOptions,
-    fence_height: BlockHeight,
-) -> Result<RocksDbWalletFencedBuildOutcome, RocksDbWalletError>
-where
-    Source: WalletProjectionReplaySource + ?Sized,
-{
-    let fence = authenticate_settled_fence(canonical_store, fence_height)?;
-    let now = UnixTimestampMillis::now();
-    let lease_request = WalletProjectionBuildLeaseRequest::for_settled_fence(
-        default_build_owner(now),
-        fence,
-        UnixTimestampMillis::new(
-            now.value()
-                .saturating_add(DEFAULT_BUILD_LEASE_DURATION_MILLIS),
-        ),
-    );
-    let mut default_heartbeat = default_heartbeat_for(lease_request);
-    build_wallet_at_settled_fence_with_lease_and_heartbeat(
-        canonical_store,
-        wallet_path,
-        options,
-        lease_request,
-        &mut default_heartbeat,
     )
 }
 
-/// Builds a FENCED wallet store under an explicit lease pinned to a settled fence.
-///
-/// The lease request must come from
-/// [`WalletProjectionBuildLeaseRequest::for_settled_fence`] with a fence that
-/// [`authenticate_settled_fence`] returned for this canonical store. The
-/// build reads the same clock, the heartbeat runs at the same lease points,
-/// renews under the same progress limits, and fails the build the same way as
-/// for [`build_wallet_from_canonical_with_lease_and_heartbeat`]. Before
-/// publication the build checks that the canonical store still attests the
-/// fence, so a canonical tip that advances while the build runs does not stop
-/// it, and a changed settled prefix does. That attestation replays at most two
-/// 4,096-block strides of canonical rows. It records no progress, so no
-/// renewal runs during it, and the publication expiry check is what refuses a
-/// write once the lease has expired during it.
-///
-/// The build and that check attest only the canonical view passed in.
-/// Admission by the current writer belongs to the
-/// [`WalletBuildLeasePhase::BeforePromotion`] heartbeat.
-pub fn build_wallet_at_settled_fence_with_lease_and_heartbeat<Source, Heartbeat>(
-    canonical_store: &Source,
-    wallet_path: impl AsRef<Path>,
-    options: RocksDbWalletBuildOptions,
-    lease_request: WalletProjectionBuildLeaseRequest,
-    heartbeat: &mut Heartbeat,
-) -> Result<RocksDbWalletFencedBuildOutcome, RocksDbWalletError>
-where
-    Source: WalletProjectionReplaySource + ?Sized,
-    Heartbeat: FnMut(
-        WalletBuildLeaseHeartbeatRequest,
-    ) -> Result<WalletBuildLeaseHeartbeat, RocksDbWalletError>,
-{
-    build_wallet_at_settled_fence_observing_progress(
-        canonical_store,
-        wallet_path,
-        options,
-        lease_request,
-        (
-            heartbeat,
-            &BuildProgress::new(),
-            &SystemLeaseClock::default(),
-        ),
-    )
-}
-
-/// Runs [`build_wallet_at_settled_fence_with_lease_and_heartbeat`] with the
-/// build's progress counter and lease clock supplied by the caller.
-pub(crate) fn build_wallet_at_settled_fence_observing_progress<Source, Heartbeat>(
-    canonical_store: &Source,
-    wallet_path: impl AsRef<Path>,
-    options: RocksDbWalletBuildOptions,
-    lease_request: WalletProjectionBuildLeaseRequest,
-    observers: (&mut Heartbeat, &BuildProgress, &dyn LeaseClock),
-) -> Result<RocksDbWalletFencedBuildOutcome, RocksDbWalletError>
-where
-    Source: WalletProjectionReplaySource + ?Sized,
-    Heartbeat: FnMut(
-        WalletBuildLeaseHeartbeatRequest,
-    ) -> Result<WalletBuildLeaseHeartbeat, RocksDbWalletError>,
-{
-    if !matches!(
-        lease_request.pinned_anchor(),
-        WalletProjectionBuildAnchor::SettledFence(_)
-    ) {
-        return Err(
-            RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
-                reason: "a settled-fence build requires a lease pinned to a settled fence",
-            },
-        );
-    }
-    match build_fresh_wallet(
-        canonical_store,
-        wallet_path.as_ref(),
-        options,
-        lease_request,
-        observers,
-    )? {
-        FreshBuildOutcome::Fenced(outcome) => Ok(outcome),
-        FreshBuildOutcome::Ready(_) => Err(RocksDbWalletError::AdmissionChanged {
-            reason: "a settled-fence build published READY state",
-        }),
-    }
-}
-
-/// Returns the canonical store's authenticated settled prefix through `height`.
-///
-/// The fence names the block at `height` and the ordered digest of every
-/// retained block through it. `height` must be at or below the canonical
-/// settled tip.
-pub fn authenticate_settled_fence<Source>(
-    canonical_store: &Source,
-    height: BlockHeight,
-) -> Result<WalletSettledFence, RocksDbWalletError>
-where
-    Source: WalletProjectionReplaySource + ?Sized,
-{
-    validate_canonical_schema(&canonical_store.wallet_projection_ready_evidence())?;
-    let checkpoint = canonical_store
-        .wallet_projection_settled_prefix(height)
-        .map_err(|source| RocksDbWalletError::CanonicalReplay { source })?;
-    Ok(settled_fence_from_checkpoint(checkpoint))
-}
-
-/// Verifies that a canonical store still attests one wallet settled fence.
-///
-/// The canonical store must be on `network`, have settled at least through
-/// the fence, and derive the same block and sequence digest at the fence
-/// height from its persisted settled checkpoints. A canonical tip that
-/// advanced since the fence was recorded passes. A rebuilt or replaced
-/// canonical history fails with [`RocksDbWalletError::SettledFenceMismatch`].
-/// A canonical view that has not settled through the fence yet fails with
-/// [`RocksDbWalletError::SettledFenceNotYetSettled`] and may pass after it
-/// catches up.
-pub fn validate_wallet_settled_fence<Source>(
-    canonical_store: &Source,
-    network: Network,
-    fence: WalletSettledFence,
-) -> Result<(), RocksDbWalletError>
-where
-    Source: WalletProjectionReplaySource + ?Sized,
-{
-    authenticated_settled_checkpoint(canonical_store, network, fence).map(|_| ())
-}
-
-/// Returns the canonical checkpoint that attests `fence`, or refuses it.
-pub(crate) fn authenticated_settled_checkpoint<Source>(
-    canonical_store: &Source,
-    network: Network,
-    fence: WalletSettledFence,
-) -> Result<CanonicalSequenceCheckpoint, RocksDbWalletError>
-where
-    Source: WalletProjectionReplaySource + ?Sized,
-{
-    if canonical_store.wallet_projection_network() != network {
-        return Err(RocksDbWalletError::NetworkMismatch {
-            expected: network,
-            observed: canonical_store.wallet_projection_network(),
-        });
-    }
-    validate_canonical_schema(&canonical_store.wallet_projection_ready_evidence())?;
-    let checkpoint = match canonical_store.wallet_projection_settled_prefix(fence.through().height)
-    {
-        Ok(checkpoint) => checkpoint,
-        Err(CanonicalStoreError::SettledPrefixUnavailable {
-            first_retained_height,
-            settled_tip_height,
-            ..
-        }) => {
-            // Only a fence below the retained history proves a different
-            // canonical store; a view that has not settled through it may
-            // still catch up.
-            return Err(if fence.through().height < first_retained_height {
-                RocksDbWalletError::SettledFenceMismatch {
-                    fence_height: fence.through().height.value(),
-                }
-            } else {
-                RocksDbWalletError::SettledFenceNotYetSettled {
-                    fence_height: fence.through().height.value(),
-                    canonical_settled_height: settled_tip_height.value(),
-                }
-            });
-        }
-        Err(source) => return Err(RocksDbWalletError::CanonicalReplay { source }),
-    };
-    if settled_fence_from_checkpoint(checkpoint) != fence {
-        return Err(RocksDbWalletError::SettledFenceMismatch {
-            fence_height: fence.through().height.value(),
-        });
-    }
-    Ok(checkpoint)
-}
-
-pub(crate) const fn settled_fence_from_checkpoint(
-    checkpoint: CanonicalSequenceCheckpoint,
-) -> WalletSettledFence {
-    WalletSettledFence::new(checkpoint.through(), checkpoint.sequence_digest())
-}
-
-/// Ready or fenced store published by one fresh build.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the outcome is moved once from the build to its public wrapper"
-)]
-enum FreshBuildOutcome {
-    Ready(RocksDbWalletBuildOutcome),
-    Fenced(RocksDbWalletFencedBuildOutcome),
-}
-
-/// Canonical fence one fresh build replays through, derived from its lease anchor.
+/// Canonical READY fence one fresh build replays through, derived from its
+/// lease anchor.
 #[derive(Clone, Copy)]
-enum FreshBuildTarget {
-    /// The source's READY visible fence, published as READY.
-    CanonicalFence(WalletCanonicalSourceIdentity),
-    /// One authenticated settled prefix, published as FENCED.
-    SettledFence(CanonicalSequenceCheckpoint),
-}
+struct FreshBuildTarget(WalletCanonicalSourceIdentity);
 
 impl FreshBuildTarget {
-    fn admit<Source>(
-        canonical_store: &Source,
+    fn admit(
         canonical_ready: &CanonicalStoreReadyEvidence,
         anchor: WalletProjectionBuildAnchor,
-    ) -> Result<Self, RocksDbWalletError>
-    where
-        Source: WalletProjectionReplaySource + ?Sized,
-    {
-        match anchor {
-            WalletProjectionBuildAnchor::CanonicalSource { source, .. } => {
-                if source != canonical_source_identity(canonical_ready) {
-                    return Err(
-                        RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
-                            reason: "requested canonical anchor differs from the source READY fence",
-                        },
-                    );
-                }
-                Ok(Self::CanonicalFence(source))
-            }
-            WalletProjectionBuildAnchor::SettledFence(fence) => authenticated_settled_checkpoint(
-                canonical_store,
-                canonical_store.wallet_projection_network(),
-                fence,
-            )
-            .map(Self::SettledFence),
-            _ => Err(
+    ) -> Result<Self, RocksDbWalletError> {
+        let WalletProjectionBuildAnchor::CanonicalSource { source, .. } = anchor else {
+            return Err(
                 RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
                     reason: "unsupported projection build anchor",
                 },
-            ),
+            );
+        };
+        if source != canonical_source_identity(canonical_ready) {
+            return Err(
+                RocksDbWalletError::WalletProjectionBuildLeaseCanonicalAnchorMismatch {
+                    reason: "requested canonical anchor differs from the source READY fence",
+                },
+            );
         }
+        Ok(Self(source))
     }
 
-    fn plan(self) -> WalletProjectionBuildPlan {
-        match self {
-            Self::CanonicalFence(source) => {
-                WalletProjectionBuildPlan::complete_history(source.source_position())
-            }
-            Self::SettledFence(checkpoint) => {
-                WalletProjectionBuildPlan::settled_prefix(settled_fence_from_checkpoint(checkpoint))
-            }
-        }
+    const fn plan(self) -> WalletProjectionBuildPlan {
+        WalletProjectionBuildPlan::complete_history(self.0.source_position())
     }
 
     /// Height at and below which the build retains no reorg undo.
-    fn settled_tip(self) -> BlockId {
-        match self {
-            Self::CanonicalFence(source) => source.settled_tip(),
-            Self::SettledFence(checkpoint) => checkpoint.through(),
-        }
+    const fn settled_tip(self) -> BlockId {
+        self.0.settled_tip()
     }
 
-    const fn replay_fence(self) -> ReplayFence {
-        match self {
-            Self::CanonicalFence(_) => ReplayFence::CanonicalReady,
-            Self::SettledFence(checkpoint) => ReplayFence::SettledPrefix(checkpoint),
-        }
-    }
-
-    fn validate_replay(
-        self,
-        prepared: &PreparedWalletProjectionLoad,
-        canonical_ready: &CanonicalStoreReadyEvidence,
-    ) -> Result<(), RocksDbWalletError> {
-        match self {
-            Self::CanonicalFence(_) => validate_canonical_fence(prepared, canonical_ready),
-            Self::SettledFence(checkpoint) => verify_settled_prefix_replay(
-                checkpoint,
-                canonical_ready.first_retained_block,
-                ObservedCanonicalReplaySequence {
-                    first_block: prepared.first_block,
-                    tip: prepared.tip,
-                    block_count: prepared.counters.scanned_block_count,
-                    sequence_digest: prepared.source_sequence_digest,
-                },
-            ),
-        }
-    }
-
-    fn publication(self, prepared: &PreparedWalletProjectionLoad) -> WalletBuildPublication {
-        match self {
-            Self::CanonicalFence(source) => {
-                WalletBuildPublication::Ready(WalletProjectionReadyEvidence {
-                    source_position: source.source_position(),
-                    source_sequence_digest: prepared.source_sequence_digest,
-                    settled_tip: source.settled_tip(),
-                    projection_digest: prepared.projection_digest,
-                    projection_accumulator: prepared.projection_accumulator.clone(),
-                    row_counts: prepared.row_counts,
-                    utxo_summary: prepared.utxo_summary.clone(),
-                })
-            }
-            Self::SettledFence(checkpoint) => {
-                WalletBuildPublication::Fenced(WalletProjectionFencedEvidence {
-                    fence: settled_fence_from_checkpoint(checkpoint),
-                    projection_digest: prepared.projection_digest,
-                    projection_accumulator: prepared.projection_accumulator.clone(),
-                    row_counts: prepared.row_counts,
-                    utxo_summary: prepared.utxo_summary.clone(),
-                })
-            }
+    fn publication(self, prepared: &PreparedWalletProjectionLoad) -> WalletProjectionReadyEvidence {
+        WalletProjectionReadyEvidence {
+            source_position: self.0.source_position(),
+            source_sequence_digest: prepared.source_sequence_digest,
+            settled_tip: self.0.settled_tip(),
+            projection_digest: prepared.projection_digest,
+            projection_accumulator: prepared.projection_accumulator.clone(),
+            row_counts: prepared.row_counts,
+            utxo_summary: prepared.utxo_summary.clone(),
         }
     }
 }
@@ -1422,7 +1047,7 @@ fn build_fresh_wallet<Source, Heartbeat>(
     options: RocksDbWalletBuildOptions,
     lease_request: WalletProjectionBuildLeaseRequest,
     (heartbeat, progress, clock): (&mut Heartbeat, &BuildProgress, &dyn LeaseClock),
-) -> Result<FreshBuildOutcome, RocksDbWalletError>
+) -> Result<RocksDbWalletBuildOutcome, RocksDbWalletError>
 where
     Source: WalletProjectionReplaySource + ?Sized,
     Heartbeat: FnMut(
@@ -1447,11 +1072,7 @@ where
     let build_lock = WalletBuildLock::acquire(wallet_path)?;
     remove_abandoned_build_paths(wallet_path, &build_lock)?;
     let staging = FreshWalletProjectionStaging::create(projection_staging_path(wallet_path))?;
-    let target = FreshBuildTarget::admit(
-        canonical_store,
-        &canonical_ready,
-        lease_request.pinned_anchor(),
-    )?;
+    let target = FreshBuildTarget::admit(&canonical_ready, lease_request.pinned_anchor())?;
 
     let network = canonical_store.wallet_projection_network();
     let phase_started = Instant::now();
@@ -1468,7 +1089,7 @@ where
         FailedWalletBuildLeaseCleanup::new(wallet_path, network, options.resource_budget, now);
     lease_cleanup.arm(builder.lease(), now);
 
-    let build_result = (|| -> Result<FreshBuildOutcome, RocksDbWalletError> {
+    let build_result = (|| -> Result<RocksDbWalletBuildOutcome, RocksDbWalletError> {
         let initialized_heartbeat = heartbeat(WalletBuildLeaseHeartbeatRequest::at_boundary(
             WalletBuildLeasePhase::Initialized,
             builder.lease(),
@@ -1479,7 +1100,6 @@ where
         applied.map_err(|error| name_expired_phase(error, WalletBuildLeasePhase::Initialized))?;
 
         let column_family_options = builder.column_family_options();
-        let replay_fence = target.replay_fence();
         let mut prepared = LeaseRenewal::new(
             supervision,
             WalletBuildLeasePhase::CanonicalReplayInProgress,
@@ -1507,7 +1127,6 @@ where
                         accumulator_hashing_workers: options.accumulator_hashing_workers,
                         scan_chunk_blocks: DEFAULT_CANONICAL_SCAN_CHUNK_BLOCKS,
                         progress: Some(progress),
-                        replay_fence: &replay_fence,
                     },
                     canonical_store,
                 )
@@ -1530,7 +1149,7 @@ where
         applied.map_err(|error| {
             name_expired_phase(error, WalletBuildLeasePhase::CanonicalReplayComplete)
         })?;
-        target.validate_replay(&prepared, &canonical_ready)?;
+        validate_canonical_fence(&prepared, &canonical_ready)?;
 
         let publication = target.publication(&prepared);
         let counters = prepared.counters;
@@ -1614,7 +1233,7 @@ where
         applied
             .map_err(|error| name_expired_phase(error, WalletBuildLeasePhase::BeforePromotion))?;
         validate_wallet_projection_pre_promotion_fence(canonical_store, validated.lease())?;
-        let published = validated
+        let store = validated
             .publish(|| promotion.now(clock))
             .map_err(|error| name_expired_phase(error, WalletBuildLeasePhase::BeforePromotion))?;
         let ready_publication = phase_started.elapsed();
@@ -1642,57 +1261,39 @@ where
             address_index_sort_durations.initial_run_spill,
             address_transaction_sort_durations.initial_run_spill,
         ));
-        Ok(match published {
-            PublishedWalletBuild::Ready(store) => {
-                FreshBuildOutcome::Ready(RocksDbWalletBuildOutcome {
-                    report: RocksDbWalletBuildReport {
-                        source_position: store.ready_evidence().source_position,
-                        source_sequence_digest: prepared.source_sequence_digest,
-                        settled_tip: store.ready_evidence().settled_tip,
-                        projection_digest: prepared.projection_digest,
-                        projection_accumulator: prepared.projection_accumulator,
-                        row_counts: prepared.row_counts,
-                        utxo_summary: prepared.utxo_summary,
-                        scanned_block_count: counters.scanned_block_count,
-                        scanned_transaction_count: counters.scanned_transaction_count,
-                        staged_output_count: counters.staged_output_count,
-                        staged_spend_count: counters.staged_spend_count,
-                        historical_prevout_read_count: counters.historical_prevout_read_count,
-                        outpoint_sort,
-                        address_index_sort,
-                        address_transaction_sort,
-                        outpoint_sort_durations,
-                        address_index_sort_durations,
-                        address_transaction_sort_durations,
-                        peak_accounted_reorg_undo_bytes: counters.peak_accounted_reorg_undo_bytes,
-                        max_accounted_reorg_undo_bytes: counters.max_accounted_reorg_undo_bytes,
-                        cold_validation_peak_accounted_reorg_undo_bytes: validation_evidence
-                            .peak_accounted_reorg_undo_bytes,
-                        cold_validation_max_accounted_reorg_undo_bytes: validation_evidence
-                            .max_accounted_reorg_undo_bytes,
-                        logical_row_bytes,
-                        sst_file_bytes,
-                        sst_file_count,
-                        cold_validation_random_read_count: validation_evidence.random_read_count,
-                        phase_durations,
-                    },
-                    store,
-                })
-            }
-            PublishedWalletBuild::Fenced(store) => {
-                FreshBuildOutcome::Fenced(RocksDbWalletFencedBuildOutcome {
-                    report: RocksDbWalletFencedBuildReport {
-                        fence: store.fence(),
-                        projection_digest: prepared.projection_digest,
-                        row_counts: prepared.row_counts,
-                        utxo_summary: prepared.utxo_summary,
-                        scanned_block_count: counters.scanned_block_count,
-                        logical_row_bytes,
-                        phase_durations,
-                    },
-                    store,
-                })
-            }
+        Ok(RocksDbWalletBuildOutcome {
+            report: RocksDbWalletBuildReport {
+                source_position: store.ready_evidence().source_position,
+                source_sequence_digest: prepared.source_sequence_digest,
+                settled_tip: store.ready_evidence().settled_tip,
+                projection_digest: prepared.projection_digest,
+                projection_accumulator: prepared.projection_accumulator,
+                row_counts: prepared.row_counts,
+                utxo_summary: prepared.utxo_summary,
+                scanned_block_count: counters.scanned_block_count,
+                scanned_transaction_count: counters.scanned_transaction_count,
+                staged_output_count: counters.staged_output_count,
+                staged_spend_count: counters.staged_spend_count,
+                historical_prevout_read_count: counters.historical_prevout_read_count,
+                outpoint_sort,
+                address_index_sort,
+                address_transaction_sort,
+                outpoint_sort_durations,
+                address_index_sort_durations,
+                address_transaction_sort_durations,
+                peak_accounted_reorg_undo_bytes: counters.peak_accounted_reorg_undo_bytes,
+                max_accounted_reorg_undo_bytes: counters.max_accounted_reorg_undo_bytes,
+                cold_validation_peak_accounted_reorg_undo_bytes: validation_evidence
+                    .peak_accounted_reorg_undo_bytes,
+                cold_validation_max_accounted_reorg_undo_bytes: validation_evidence
+                    .max_accounted_reorg_undo_bytes,
+                logical_row_bytes,
+                sst_file_bytes,
+                sst_file_count,
+                cold_validation_random_read_count: validation_evidence.random_read_count,
+                phase_durations,
+            },
+            store,
         })
     })();
 
@@ -1709,9 +1310,8 @@ where
 ///
 /// The build takes a reading just before it calls the
 /// [`WalletBuildLeasePhase::BeforePromotion`] heartbeat. The callback can
-/// stall, and the final fence check after it replays canonical rows for a
-/// settled fence, so the publication time is that reading plus everything the
-/// build measured since. The store takes it only after it has read the
+/// stall, and so can the final fence check after it, so the publication time
+/// is that reading plus everything the build measured since. The store takes it only after it has read the
 /// persisted control record, so a pause before that read is counted as well.
 ///
 /// The elapsed time is the longer of the lease clock's monotonic and wall

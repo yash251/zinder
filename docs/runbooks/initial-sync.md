@@ -16,7 +16,7 @@ On an empty store, `zinder-ingest` builds the canonical store from genesis (or a
 1. Run the start command from [Deploying Zinder](deploying.md#quickstart-with-docker-compose) or [Deploying on a VM](deploying-on-a-vm.md).
 2. In Compose, poll the writer's `/readyz` on port `9105` for Mainnet while stores are building. Once the readers start, poll their `/readyz` on port `9108` and run the smoke calls in the [quickstart](deploying.md#quickstart-with-docker-compose). In a single `zinder serve` process, follow the whole startup on port `9108`. See [Readiness](../reference/readiness.md#readiness-causes) for every `/readyz` cause.
 
-When `zinder serve` supervises writers, ingest publishes the canonical store and opens its control listener before the next writer starts. On the `explorer` preset, the materializer starts next and the projector right after it; nothing waits for the materializer to become ready. On the `wallet` and `explorer` presets, readers start when the projector first reports ready, after it opens a READY wallet store and catches up. The Explorer serves its canonical methods at once and attaches the view store once the materializer has recorded its manifest. The supervisor's `/readyz` never requires the materializer. This order also applies to warm restarts. In split deployments, `zinder serve --readers-only` waits for the canonical store and, when the preset uses one, the wallet store to publish READY state before starting any reader. A FENCED wallet store at `wallet.path` stops it with `the wallet store at ... is FENCED at settled height ...`, because no Zinder runtime advances a FENCED store; recover as in [Rebuild a refused wallet store](#rebuild-a-refused-wallet-store).
+When `zinder serve` supervises writers, ingest publishes the canonical store and opens its control listener before the next writer starts. On the `explorer` preset, the materializer starts next and the projector right after it; nothing waits for the materializer to become ready. On the `wallet` and `explorer` presets, readers start when the projector first reports ready, after it opens a READY wallet store and catches up. The Explorer serves its canonical methods at once and attaches the view store once the materializer has recorded its manifest. The supervisor's `/readyz` never requires the materializer. This order also applies to warm restarts. In split deployments, `zinder serve --readers-only` waits for the canonical store and, when the preset uses one, the wallet store to publish READY state before starting any reader. A wallet store whose control record this release cannot decode stops it; recover as in [Rebuild a refused wallet store](#rebuild-a-refused-wallet-store).
 
 A startup log line with `phase=ready` means startup wiring finished, not that `/readyz` is `200`.
 
@@ -69,14 +69,13 @@ directories under the writer's control while processes may be running. See
 
 ## Rebuild a refused wallet store
 
-Zinder reads only wallet schema 3. It refuses a wallet store or wallet backup written under another schema, and it refuses a FENCED wallet store, which records no canonical epoch or chain event. Nothing deletes the refused store. The refusals name their cause:
+Zinder reads only wallet schema 3 stores in the BUILDING or READY state. It refuses a wallet store or wallet backup written under another schema, and a schema-3 store that covers only a settled prefix, which earlier builds marked FENCED. Nothing deletes the refused store. The refusals name their cause:
 
 | Opened by | Message |
 | --- | --- |
 | Projector or reader opening a `wallet.path` written under another schema, such as schema 2 | `wallet store uses projection schema version 2, and this release reads only version 3; rebuild the wallet store from the canonical store` |
 | `zinder backup verify` or `restore` of a backup written under another schema, such as schema 2 | `wallet checkpoint uses wallet schema version 2, and this release reads only version 3; rebuild the wallet store from the canonical store and capture a new state bundle` |
-| Projector opening a FENCED `wallet.path` | `wallet RocksDB store ... is FENCED at settled height ...` |
-| `zinder serve --readers-only` probing a FENCED `wallet.path` | `the wallet store at ... is FENCED at settled height ...` |
+| Projector, reader, or `zinder serve --readers-only` opening a settled-prefix `wallet.path` | `wallet projection build state has unsupported encoded value 3` |
 
 To rebuild:
 

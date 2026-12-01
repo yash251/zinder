@@ -19,7 +19,7 @@ pub(crate) const ROW_INDEX_ENTRY_LEN: usize = 128;
 pub(crate) const TRAILER_LEN: usize = 32;
 pub(crate) const MAX_SLAB_BYTES: u64 = u32::MAX as u64;
 /// Default sealed raw-block segment `Slab 0` byte cap (`256 MiB`) matching `PostgreSQL` `BYTEA` bounds.
-pub const DEFAULT_MAX_SLAB_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_SLAB_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_SEGMENT_BLOCKS: u32 = 1_048_576;
 pub(super) const MIN_FRAME_BYTES: u64 = FRAME_PREFIX_LEN as u64 + 1;
 pub(super) const MAX_TX_ENTRIES_PER_BLOCK: u64 = 262_144;

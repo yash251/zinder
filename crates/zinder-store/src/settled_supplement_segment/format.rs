@@ -21,7 +21,7 @@ pub(super) const ZSTD_COMPRESSION_LEVEL: i32 = 3;
 pub(super) const INDEX_PAGE_ROWS: usize = 64;
 
 /// Default sealed supplement segment byte cap (`256 MiB`) matching `PostgreSQL` `BYTEA` bounds.
-pub const DEFAULT_MAX_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(super) const ROW_FLAG_HAS_TRANSPARENT: u8 = 0x01;
 pub(super) const ROW_FLAG_HAS_CANONICAL_METADATA: u8 = 0x02;

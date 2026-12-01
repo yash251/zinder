@@ -27,8 +27,7 @@ use zinder_rocksdb_bulk_load::{
     VariableValueSortDurations, VariableValueSortEvidence, active_merge_fan_in,
 };
 use zinder_store::{
-    CanonicalReplaySliceSource, CanonicalSequenceCheckpoint, CanonicalStoreError,
-    ObservedCanonicalReplaySequence,
+    CanonicalReplaySliceSource, CanonicalStoreError, ObservedCanonicalReplaySequence,
 };
 use zinder_wallet_projection::{
     StoredWalletSpentOutput, StoredWalletUnspentOutput, WalletAddressBalance,
@@ -365,61 +364,6 @@ pub(crate) struct WalletProjectionLoadConfig<'options> {
     /// while records arrive, flushes them at the end, or merges them, so the
     /// build lease can follow this phase's progress.
     pub(crate) progress: Option<&'options BuildProgress>,
-    /// Held by reference so the configuration, copied into every scan and
-    /// sort step, stays small.
-    pub(crate) replay_fence: &'options ReplayFence,
-}
-
-/// Canonical fence one projection load replays through and authenticates.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReplayFence {
-    /// The source's READY visible tip, verified as the complete visible sequence.
-    CanonicalReady,
-    /// One authenticated settled checkpoint, verified as an exact prefix.
-    SettledPrefix(CanonicalSequenceCheckpoint),
-}
-
-impl ReplayFence {
-    fn replay_tip(self, slice_source: &CanonicalReplaySliceSource<'_>) -> BlockId {
-        match self {
-            Self::CanonicalReady => slice_source.ready_evidence().visible_tip,
-            Self::SettledPrefix(checkpoint) => checkpoint.through(),
-        }
-    }
-
-    fn verify(
-        self,
-        slice_source: &CanonicalReplaySliceSource<'_>,
-        first_retained_block: BlockId,
-        observed: ObservedCanonicalReplaySequence,
-    ) -> Result<(), RocksDbWalletError> {
-        match self {
-            Self::CanonicalReady => slice_source
-                .verify_complete_sequence(observed)
-                .map_err(|source| RocksDbWalletError::CanonicalReplay { source }),
-            Self::SettledPrefix(checkpoint) => {
-                verify_settled_prefix_replay(checkpoint, first_retained_block, observed)
-            }
-        }
-    }
-}
-
-/// Requires a replay to be exactly the settled prefix `checkpoint` names.
-pub(crate) fn verify_settled_prefix_replay(
-    checkpoint: CanonicalSequenceCheckpoint,
-    first_retained_block: BlockId,
-    observed: ObservedCanonicalReplaySequence,
-) -> Result<(), RocksDbWalletError> {
-    if observed.first_block != first_retained_block
-        || observed.tip != checkpoint.through()
-        || observed.block_count != checkpoint.retained_block_count()
-        || observed.sequence_digest != checkpoint.sequence_digest()
-    {
-        return Err(RocksDbWalletError::CanonicalSourceFenceMismatch {
-            reason: "replayed canonical prefix differs from the authenticated settled fence",
-        });
-    }
-    Ok(())
 }
 
 /// Counts proving the build used one authenticated scan and no prevout reads.
@@ -836,24 +780,6 @@ impl RetainedUndoCollector {
     }
 }
 
-trait OutpointEventSink {
-    fn push_event(
-        &mut self,
-        key: [u8; OUTPOINT_EVENT_KEY_BYTES],
-        encoded_value: &[u8],
-    ) -> Result<(), BulkLoadError>;
-}
-
-impl OutpointEventSink for ShardedKeyPrefixWriter<'_, OUTPOINT_EVENT_KEY_BYTES> {
-    fn push_event(
-        &mut self,
-        key: [u8; OUTPOINT_EVENT_KEY_BYTES],
-        encoded_value: &[u8],
-    ) -> Result<(), BulkLoadError> {
-        self.push(key, encoded_value)
-    }
-}
-
 struct BlockHashStageSink<'options> {
     writer: TimedSstWriter<'options>,
     accumulators: ConstructionAccumulators,
@@ -1246,51 +1172,6 @@ where
     Source: WalletProjectionReplaySource + ?Sized,
 {
     let shard_plan = resolve_build_shard_plan(config);
-    if let ReplayFence::SettledPrefix(checkpoint) = *config.replay_fence {
-        let slice_source = canonical_store.wallet_projection_slice_source().ok_or(
-            RocksDbWalletError::CanonicalSourceFenceMismatch {
-                reason: "settled-prefix builds require a sliceable canonical replay source",
-            },
-        )?;
-        let chunks = partition_settled_height_chunks(
-            config.first_retained_block.height,
-            config.settled_tip.height,
-            config.scan_chunk_blocks,
-        );
-        let workers = parallel_scan_worker_count(
-            config.accumulator_hashing_workers,
-            chunks.len(),
-            config.max_outpoint_sort_memory_bytes,
-        );
-        if workers.get() > 1 {
-            let scanned = scan_canonical_replay_parallel(
-                config,
-                &slice_source,
-                chunks,
-                workers,
-                shard_plan.outpoint_shards,
-            )?;
-            return finish_projection_ssts_with_plan(config, scanned, shard_plan);
-        }
-        let blocks = slice_source
-            .scan_slice(BlockHeightRange::inclusive(
-                config.first_retained_block.height,
-                checkpoint.through().height,
-            ))
-            .map_err(|source| RocksDbWalletError::CanonicalReplay { source })?;
-        let scanned = scan_canonical_replay_serial(config, blocks, shard_plan.outpoint_shards)?;
-        verify_settled_prefix_replay(
-            checkpoint,
-            config.first_retained_block,
-            ObservedCanonicalReplaySequence {
-                first_block: scanned.first_block,
-                tip: scanned.tip,
-                block_count: scanned.scanned_block_count,
-                sequence_digest: scanned.source_sequence_digest,
-            },
-        )?;
-        return finish_projection_ssts_with_plan(config, scanned, shard_plan);
-    }
     if let Some(slice_source) = canonical_store.wallet_projection_slice_source() {
         let chunks = partition_settled_height_chunks(
             config.first_retained_block.height,
@@ -1508,16 +1389,14 @@ fn scan_canonical_replay_parallel(
     let first_block = first_block.ok_or(RocksDbWalletError::EmptyCanonicalHistory)?;
     let tip = previous_block.ok_or(RocksDbWalletError::EmptyCanonicalHistory)?;
     let final_sequence_digest = sequence_digest.finish();
-    config.replay_fence.verify(
-        slice_source,
-        config.first_retained_block,
-        ObservedCanonicalReplaySequence {
+    slice_source
+        .verify_complete_sequence(ObservedCanonicalReplaySequence {
             first_block,
             tip,
             block_count: counters.blocks,
             sequence_digest: final_sequence_digest,
-        },
-    )?;
+        })
+        .map_err(|source| RocksDbWalletError::CanonicalReplay { source })?;
     finish_canonical_scan(
         CanonicalScanOutcome {
             first_block,
@@ -1544,7 +1423,7 @@ fn scan_unsettled_suffix(
     ),
 ) -> Result<(), RocksDbWalletError> {
     let (settled, sequence_digest, retained_undo, block_hash_sink) = suffix_state;
-    let visible_tip = config.replay_fence.replay_tip(slice_source);
+    let visible_tip = slice_source.ready_evidence().visible_tip;
     let Some(suffix_start) = config.settled_tip.height.next() else {
         return Ok(());
     };
@@ -1700,7 +1579,7 @@ fn scan_one_settled_chunk(
     window: &ChunkWindow<'_>,
     staging_path: &Path,
     chunk: (usize, BlockHeightRange),
-    sink: &mut impl OutpointEventSink,
+    sink: &mut ShardedKeyPrefixWriter<'_, OUTPOINT_EVENT_KEY_BYTES>,
 ) -> Result<CompletedReplayChunk, RocksDbWalletError> {
     let (chunk_index, range) = chunk;
     let expected_blocks =
@@ -1819,7 +1698,7 @@ fn verify_completed_chunks(
 fn stage_settled_block_transactions(
     facts: &CanonicalBlockFacts,
     block: BlockId,
-    sink: &mut impl OutpointEventSink,
+    sink: &mut ShardedKeyPrefixWriter<'_, OUTPOINT_EVENT_KEY_BYTES>,
     counters: &mut ScanCounters,
 ) -> Result<(), RocksDbWalletError> {
     for (transaction_index, transaction) in facts.transactions.iter().enumerate() {
@@ -1841,7 +1720,7 @@ fn stage_settled_block_transactions(
                 continue;
             }
             let outpoint_key = WalletOutpointKey::new(input.spent_outpoint);
-            sink.push_event(
+            sink.push(
                 outpoint_event_key(outpoint_key, SPEND_EVENT_TAG),
                 &encode_spend_trailer(StagedSpend {
                     spent_at: transaction_position,
@@ -1868,7 +1747,7 @@ fn stage_settled_block_transactions(
                 output.script_pub_key.clone(),
                 transaction_position,
             )?;
-            sink.push_event(
+            sink.push(
                 outpoint_event_key(outpoint_key, OUTPUT_EVENT_TAG),
                 &wallet_output.encode_value()?,
             )?;
@@ -1894,7 +1773,7 @@ fn stage_serial_block(
     sequence_digest: &mut CanonicalBlockFactsSequenceDigestBuilder,
     retained_undo: &mut RetainedUndo,
     block_hash_sink: &mut BlockHashStageSink<'_>,
-    sink: &mut impl OutpointEventSink,
+    sink: &mut ShardedKeyPrefixWriter<'_, OUTPOINT_EVENT_KEY_BYTES>,
     counters: &mut ScanCounters,
 ) -> Result<BlockId, RocksDbWalletError> {
     let reference_digest = replay.reference_digest();
@@ -1940,7 +1819,7 @@ fn stage_serial_block(
                 continue;
             }
             let outpoint_key = WalletOutpointKey::new(input.spent_outpoint);
-            sink.push_event(
+            sink.push(
                 outpoint_event_key(outpoint_key, SPEND_EVENT_TAG),
                 &encode_spend_trailer(StagedSpend {
                     spent_at: transaction_position,
@@ -1970,7 +1849,7 @@ fn stage_serial_block(
                 output.script_pub_key.clone(),
                 transaction_position,
             )?;
-            sink.push_event(
+            sink.push(
                 outpoint_event_key(outpoint_key, OUTPUT_EVENT_TAG),
                 &wallet_output.encode_value()?,
             )?;
@@ -3815,10 +3694,11 @@ mod tests {
     use zinder_store::RocksDbResourceBudget;
     use zinder_wallet_projection::{
         WalletProjectionBuildLeaseRequest, WalletProjectionBuildOwner,
-        WalletProjectionRetainedEventAnchor, WalletProjectionSerialOracle,
+        WalletProjectionRetainedEventAnchor,
     };
 
     use super::*;
+    use crate::serial_oracle::WalletProjectionSerialOracle;
     use crate::{
         WalletBuildLeaseHeartbeat, WalletBuildLeaseHeartbeatRequest, WalletBuildLeasePhase,
         lease_renewal::{LeaseClock, ProgressSource, SteppedClock},
@@ -4447,7 +4327,6 @@ mod tests {
             accumulator_hashing_workers: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
             scan_chunk_blocks: DEFAULT_CANONICAL_SCAN_CHUNK_BLOCKS,
             progress: None,
-            replay_fence: &ReplayFence::CanonicalReady,
         }
     }
 
@@ -4863,85 +4742,6 @@ mod tests {
                     parallel.row_counts.reorg_undo_count, 3,
                     "workers={workers} chunk={chunk_blocks}"
                 );
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn settled_prefix_scan_matches_serial_in_parallel_and_refuses_an_unattested_checkpoint()
-    -> Result<(), Box<dyn Error>> {
-        let temporary = TempDir::new()?;
-        let blocks = multi_chunk_canonical_blocks();
-        let canonical =
-            build_ready_test_canonical_store(&temporary.path().join("canonical"), &blocks, 11, 5)?;
-        let mut other_blocks = blocks;
-        other_blocks[1].serialized_bytes_digest =
-            zinder_core::SerializedBytesDigest::from_serialized_bytes(b"other facts");
-        let other = build_ready_test_canonical_store(
-            &temporary.path().join("canonical-other"),
-            &other_blocks,
-            11,
-            5,
-        )?;
-        let ready = canonical.ready_evidence();
-        let options = test_column_family_options();
-        let settled_height = ready.sequence_checkpoint.through().height.value();
-        for fence_height in [settled_height - 5, settled_height - 1, settled_height] {
-            let checkpoint = canonical.settled_prefix_checkpoint(BlockHeight::new(fence_height))?;
-            let serial_staging = TempDir::new()?;
-            let mut serial_config = test_config_with_bounds(
-                serial_staging.path(),
-                &options,
-                TestByteLimits::default(),
-                ready.first_retained_block,
-                checkpoint.through(),
-            );
-            serial_config.supported_reorg_depth = 5;
-            serial_config.accumulator_hashing_workers = NonZeroU32::MIN;
-            let settled_prefix = ReplayFence::SettledPrefix(checkpoint);
-            serial_config.replay_fence = &settled_prefix;
-            let serial = write_projection_ssts_from_source(serial_config, &canonical)?;
-            assert_eq!(serial.tip, checkpoint.through());
-            assert_eq!(serial.source_sequence_digest, checkpoint.sequence_digest());
-            assert_eq!(serial.row_counts.reorg_undo_count, 0);
-            for workers in [2_u32, 4] {
-                for chunk_blocks in [2_u32, 3] {
-                    let staging = TempDir::new()?;
-                    let mut config = serial_config;
-                    config.staging_path = staging.path();
-                    config.accumulator_hashing_workers = NonZeroU32::new(workers).ok_or("zero")?;
-                    config.scan_chunk_blocks = NonZeroU32::new(chunk_blocks).ok_or("zero")?;
-                    let parallel = write_projection_ssts_from_source(config, &canonical)?;
-                    assert_eq!(parallel.tip, serial.tip);
-                    assert_eq!(
-                        parallel.source_sequence_digest,
-                        serial.source_sequence_digest
-                    );
-                    assert_eq!(parallel.projection_digest, serial.projection_digest);
-                    assert_eq!(parallel.row_counts, serial.row_counts);
-                    assert_eq!(parallel.utxo_summary, serial.utxo_summary);
-                    assert_eq!(parallel.counters, serial.counters);
-                }
-            }
-
-            // Another store with identical block hashes but different facts
-            // attests a different digest through the same block.
-            let forged = other.settled_prefix_checkpoint(BlockHeight::new(fence_height))?;
-            assert_eq!(forged.through(), checkpoint.through());
-            assert_ne!(forged.sequence_digest(), checkpoint.sequence_digest());
-            let forged_prefix = ReplayFence::SettledPrefix(forged);
-            for workers in [1_u32, 4] {
-                let staging = TempDir::new()?;
-                let mut config = serial_config;
-                config.staging_path = staging.path();
-                config.accumulator_hashing_workers = NonZeroU32::new(workers).ok_or("zero")?;
-                config.scan_chunk_blocks = NonZeroU32::new(2).ok_or("zero")?;
-                config.replay_fence = &forged_prefix;
-                assert!(matches!(
-                    write_projection_ssts_from_source(config, &canonical),
-                    Err(RocksDbWalletError::CanonicalSourceFenceMismatch { .. })
-                ));
             }
         }
         Ok(())
@@ -5964,16 +5764,12 @@ mod tests {
     enum ControlledTarget {
         /// READY through the canonical visible tip.
         Ready,
-        /// FENCED through the canonical settled tip.
-        SettledFence,
     }
 
-    /// Evidence a controlled build reports for either target.
+    /// Evidence a controlled build reports.
     struct ControlledBuild {
         scanned_block_count: u64,
-        /// Reported by READY builds only; the FENCED report omits sorter
-        /// evidence.
-        outpoint_sort: Option<VariableValueSortEvidence>,
+        outpoint_sort: VariableValueSortEvidence,
     }
 
     /// Builds a wallet from `blocks` under a one-hour lease on `clock`.
@@ -6033,26 +5829,7 @@ mod tests {
                 )?;
                 ControlledBuild {
                     scanned_block_count: outcome.report.scanned_block_count,
-                    outpoint_sort: Some(outcome.report.outpoint_sort),
-                }
-            }
-            ControlledTarget::SettledFence => {
-                let fence = crate::build::authenticate_settled_fence(
-                    canonical,
-                    ready.sequence_checkpoint.through().height,
-                )?;
-                let request =
-                    WalletProjectionBuildLeaseRequest::for_settled_fence(owner, fence, expires_at);
-                let outcome = crate::build::build_wallet_at_settled_fence_observing_progress(
-                    canonical,
-                    wallet_path,
-                    options,
-                    request,
-                    observers,
-                )?;
-                ControlledBuild {
-                    scanned_block_count: outcome.report.scanned_block_count,
-                    outpoint_sort: None,
+                    outpoint_sort: outcome.report.outpoint_sort,
                 }
             }
         })
@@ -6077,11 +5854,6 @@ mod tests {
     #[test]
     fn a_replay_phase_longer_than_the_lease_still_publishes_ready() -> Result<(), Box<dyn Error>> {
         a_replay_phase_longer_than_the_lease_still_publishes_for(ControlledTarget::Ready)
-    }
-
-    #[test]
-    fn a_replay_phase_longer_than_the_lease_still_publishes_fenced() -> Result<(), Box<dyn Error>> {
-        a_replay_phase_longer_than_the_lease_still_publishes_for(ControlledTarget::SettledFence)
     }
 
     fn a_replay_phase_longer_than_the_lease_still_publishes_for(
@@ -6128,14 +5900,6 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         a_replay_phase_that_stalls_past_the_lease_fails_naming_the_phase_for(
             ControlledTarget::Ready,
-        )
-    }
-
-    #[test]
-    fn a_replay_phase_that_stalls_past_the_lease_fails_naming_the_phase_fenced()
-    -> Result<(), Box<dyn Error>> {
-        a_replay_phase_that_stalls_past_the_lease_fails_naming_the_phase_for(
-            ControlledTarget::SettledFence,
         )
     }
 
@@ -6249,12 +6013,6 @@ mod tests {
         an_outpoint_merge_longer_than_the_lease_still_publishes_for(ControlledTarget::Ready)
     }
 
-    #[test]
-    fn an_outpoint_merge_longer_than_the_lease_still_publishes_fenced() -> Result<(), Box<dyn Error>>
-    {
-        an_outpoint_merge_longer_than_the_lease_still_publishes_for(ControlledTarget::SettledFence)
-    }
-
     fn an_outpoint_merge_longer_than_the_lease_still_publishes_for(
         target: ControlledTarget,
     ) -> Result<(), Box<dyn Error>> {
@@ -6290,9 +6048,7 @@ mod tests {
             &mut heartbeat,
         )?;
 
-        if let Some(outpoint_sort) = built.outpoint_sort {
-            assert!(outpoint_sort.merge_pass_count >= 1);
-        }
+        assert!(built.outpoint_sort.merge_pass_count >= 1);
         // Find the longest stretch in which only sorts reported progress.
         let mut since_build = BUILD_START;
         let mut longest_sort_only = Duration::ZERO;
@@ -6321,12 +6077,6 @@ mod tests {
     fn an_outpoint_spill_longer_than_the_lease_still_publishes_ready() -> Result<(), Box<dyn Error>>
     {
         an_outpoint_spill_longer_than_the_lease_still_publishes_for(ControlledTarget::Ready)
-    }
-
-    #[test]
-    fn an_outpoint_spill_longer_than_the_lease_still_publishes_fenced() -> Result<(), Box<dyn Error>>
-    {
-        an_outpoint_spill_longer_than_the_lease_still_publishes_for(ControlledTarget::SettledFence)
     }
 
     fn an_outpoint_spill_longer_than_the_lease_still_publishes_for(
@@ -6387,9 +6137,7 @@ mod tests {
             &mut heartbeat,
         )?;
 
-        if let Some(outpoint_sort) = built.outpoint_sort {
-            assert!(outpoint_sort.initial_run_count >= 2);
-        }
+        assert!(built.outpoint_sort.initial_run_count >= 2);
         // Only the spill reported progress between the first block's
         // record and its last report, more than one lease of controlled
         // time.
@@ -6416,11 +6164,6 @@ mod tests {
     #[test]
     fn a_build_cancelled_mid_step_releases_its_lease_ready() -> Result<(), Box<dyn Error>> {
         a_build_cancelled_mid_step_releases_its_lease(ControlledTarget::Ready)
-    }
-
-    #[test]
-    fn a_build_cancelled_mid_step_releases_its_lease_fenced() -> Result<(), Box<dyn Error>> {
-        a_build_cancelled_mid_step_releases_its_lease(ControlledTarget::SettledFence)
     }
 
     fn a_build_cancelled_mid_step_releases_its_lease(
@@ -6503,8 +6246,6 @@ mod tests {
     enum FenceRead {
         /// The READY fence check reads the source's READY evidence.
         ReadyEvidence,
-        /// The FENCED attestation reads the settled prefix checkpoint.
-        SettledPrefix,
     }
 
     /// Canonical source whose next armed fence read takes `pause` of
@@ -6520,7 +6261,6 @@ mod tests {
         const fn checked_by(target: ControlledTarget) -> Self {
             match target {
                 ControlledTarget::Ready => Self::ReadyEvidence,
-                ControlledTarget::SettledFence => Self::SettledPrefix,
             }
         }
     }
@@ -6562,15 +6302,6 @@ mod tests {
         fn wallet_projection_slice_source(&self) -> Option<CanonicalReplaySliceSource<'_>> {
             self.canonical.wallet_projection_slice_source()
         }
-
-        fn wallet_projection_settled_prefix(
-            &self,
-            height: BlockHeight,
-        ) -> Result<CanonicalSequenceCheckpoint, CanonicalStoreError> {
-            let checkpoint = self.canonical.wallet_projection_settled_prefix(height);
-            self.pause_on(FenceRead::SettledPrefix);
-            checkpoint
-        }
     }
 
     #[test]
@@ -6578,14 +6309,6 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         a_lease_that_expires_during_the_final_fence_check_refuses_publication_for(
             ControlledTarget::Ready,
-        )
-    }
-
-    #[test]
-    fn a_lease_that_expires_during_the_final_fence_check_refuses_publication_fenced()
-    -> Result<(), Box<dyn Error>> {
-        a_lease_that_expires_during_the_final_fence_check_refuses_publication_for(
-            ControlledTarget::SettledFence,
         )
     }
 
@@ -6669,14 +6392,6 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_promotion_heartbeat_that_stalls_after_its_reading_refuses_publication_fenced()
-    -> Result<(), Box<dyn Error>> {
-        a_promotion_heartbeat_that_stalls_after_its_reading_refuses_publication_for(
-            ControlledTarget::SettledFence,
-        )
-    }
-
     fn a_promotion_heartbeat_that_stalls_after_its_reading_refuses_publication_for(
         target: ControlledTarget,
     ) -> Result<(), Box<dyn Error>> {
@@ -6736,14 +6451,6 @@ mod tests {
     fn a_pause_before_the_publication_control_read_refuses_publication_ready()
     -> Result<(), Box<dyn Error>> {
         a_pause_before_the_publication_control_read_refuses_publication_for(ControlledTarget::Ready)
-    }
-
-    #[test]
-    fn a_pause_before_the_publication_control_read_refuses_publication_fenced()
-    -> Result<(), Box<dyn Error>> {
-        a_pause_before_the_publication_control_read_refuses_publication_for(
-            ControlledTarget::SettledFence,
-        )
     }
 
     fn a_pause_before_the_publication_control_read_refuses_publication_for(
@@ -6810,11 +6517,6 @@ mod tests {
     #[test]
     fn a_final_fence_check_within_the_lease_publishes_ready() -> Result<(), Box<dyn Error>> {
         a_final_fence_check_within_the_lease_publishes_for(ControlledTarget::Ready)
-    }
-
-    #[test]
-    fn a_final_fence_check_within_the_lease_publishes_fenced() -> Result<(), Box<dyn Error>> {
-        a_final_fence_check_within_the_lease_publishes_for(ControlledTarget::SettledFence)
     }
 
     fn a_final_fence_check_within_the_lease_publishes_for(

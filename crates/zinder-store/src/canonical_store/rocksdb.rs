@@ -703,7 +703,6 @@ impl RocksDbCanonicalStore {
         };
         let replay_tail =
             validate_ready_publication(ctx, &build_plan, reorg_policy, &opened_ready_evidence)?;
-        super::displaced_archive::backfill_displaced_root_index_if_absent(&bounded_open.db)?;
         let initial_mempool_event_sequence = read_initial_mempool_event_sequence(&bounded_open.db)?;
         Ok(Self {
             bounded_open,
@@ -1086,26 +1085,6 @@ impl RocksDbCanonicalStore {
     #[must_use]
     pub const fn sequence_checkpoint(&self) -> super::CanonicalSequenceCheckpoint {
         self.ready_evidence.sequence_checkpoint
-    }
-
-    /// Returns the authenticated sequence checkpoint through one settled height.
-    ///
-    /// The store persists a checkpoint at the end of every sealed settled
-    /// segment and at its settled tip. For any other height, the checkpoint is
-    /// derived from the persisted checkpoint below it and accepted only after
-    /// the same replay reaches the next persisted checkpoint unchanged. A
-    /// height above the settled tip or below the first retained block fails
-    /// with [`CanonicalStoreError::SettledPrefixUnavailable`].
-    pub fn settled_prefix_checkpoint(
-        &self,
-        height: BlockHeight,
-    ) -> Result<super::CanonicalSequenceCheckpoint, CanonicalStoreError> {
-        super::settled_prefix::settled_prefix_checkpoint(
-            self.segment_context(),
-            &self.sealed_segments,
-            &self.ready_evidence,
-            height,
-        )
     }
 
     /// Scans the complete published canonical replay exactly once in height order.
