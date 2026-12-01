@@ -1,22 +1,21 @@
 //! Schema constants, DDL builders, and schema-name validation for the
-//! segmented `PostgreSQL` benchmark arm.
+//! `PostgreSQL` benchmark arm.
 
 use crate::error::BenchError;
 
-/// Persisted schema contract revision for `postgres-segmented-storage`.
+/// Persisted schema contract revision for `postgres-storage`.
 ///
 /// Version 3 stores commitment-tree frontiers with every tree-state checkpoint.
-pub const POSTGRES_SEGMENTED_SCHEMA_VERSION: u16 = 3;
+pub const POSTGRES_SCHEMA_VERSION: u16 = 3;
 
-/// Default schema name isolated from application and `v1` diagnostic tables.
-pub const DEFAULT_POSTGRES_SEGMENTED_SCHEMA: &str = "zinder_bench_segmented";
+/// Default schema name isolated from application tables.
+pub const DEFAULT_POSTGRES_SCHEMA: &str = "zinder_bench_postgres";
 
 /// Stable contract identity stamped into `{schema}.schema_meta`.
-pub const POSTGRES_SEGMENTED_CONTRACT_IDENTITY: &str =
-    "postgres-segmented-canonical-wallet-benchmark";
+pub const POSTGRES_CONTRACT_IDENTITY: &str = "postgres-canonical-wallet-benchmark";
 
 /// Candidate identifier stamped into benchmark reports and errors.
-pub const POSTGRES_SEGMENTED_CANDIDATE_ID: &str = "postgres-segmented-storage";
+pub const POSTGRES_CANDIDATE_ID: &str = "postgres-storage";
 
 /// Hard upper bound for any settled segment payload (`256 MiB`).
 pub const MAX_SETTLED_SEGMENT_BYTES: u64 = 256 * 1024 * 1024;
@@ -28,7 +27,7 @@ pub const DEFAULT_SETTLED_SEGMENT_BLOCKS: u32 = 1_000;
 pub const DEFAULT_LIVE_TAIL_MAX_BLOCKS: u32 = 128;
 
 /// Writer identity stamped into `{schema}.canonical_writer_fence`.
-pub const BENCHMARK_WRITER_ID: &str = "zinder-bench-segmented-writer";
+pub const BENCHMARK_WRITER_ID: &str = "zinder-bench-postgres-writer";
 
 /// Single-writer fence lease lifetime in milliseconds during active writes.
 pub const BENCHMARK_LEASE_DURATION_MS: i64 = 30_000;
@@ -42,26 +41,26 @@ const MAX_POSTGRES_IDENTIFIER_LEN: usize = 63;
 pub fn validate_schema_name(schema_name: &str) -> Result<&str, BenchError> {
     if schema_name.is_empty() || schema_name.len() > MAX_POSTGRES_IDENTIFIER_LEN {
         return Err(BenchError::invalid_argument(format!(
-            "postgres-segmented schema name `{schema_name}` must be 1..={MAX_POSTGRES_IDENTIFIER_LEN} bytes"
+            "postgres schema name `{schema_name}` must be 1..={MAX_POSTGRES_IDENTIFIER_LEN} bytes"
         )));
     }
     let mut chars = schema_name.chars();
-    let first = chars.next().ok_or_else(|| {
-        BenchError::invalid_argument("postgres-segmented schema name must not be empty")
-    })?;
+    let first = chars
+        .next()
+        .ok_or_else(|| BenchError::invalid_argument("postgres schema name must not be empty"))?;
     if !(first.is_ascii_lowercase() || first == '_') {
         return Err(BenchError::invalid_argument(format!(
-            "postgres-segmented schema name `{schema_name}` must start with lowercase ASCII letter or `_`"
+            "postgres schema name `{schema_name}` must start with lowercase ASCII letter or `_`"
         )));
     }
     if !chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_') {
         return Err(BenchError::invalid_argument(format!(
-            "postgres-segmented schema name `{schema_name}` may only contain lowercase ASCII letters, digits, and `_`"
+            "postgres schema name `{schema_name}` may only contain lowercase ASCII letters, digits, and `_`"
         )));
     }
     if schema_name.starts_with("pg_") || schema_name == "information_schema" {
         return Err(BenchError::invalid_argument(format!(
-            "postgres-segmented schema name `{schema_name}` targets a reserved PostgreSQL namespace"
+            "postgres schema name `{schema_name}` targets a reserved PostgreSQL namespace"
         )));
     }
     Ok(schema_name)
@@ -113,7 +112,7 @@ CREATE SCHEMA {schema};
 CREATE TABLE {schema}.schema_meta (
     singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
     contract_identity TEXT NOT NULL,
-    schema_version INTEGER NOT NULL CHECK (schema_version = {POSTGRES_SEGMENTED_SCHEMA_VERSION}),
+    schema_version INTEGER NOT NULL CHECK (schema_version = {POSTGRES_SCHEMA_VERSION}),
     network TEXT NOT NULL,
     artifact_schema_version INTEGER NOT NULL,
     full_blocks BOOLEAN NOT NULL,
@@ -384,8 +383,8 @@ mod tests {
     #[test]
     fn schema_name_validation_accepts_and_rejects_boundaries() -> Result<(), BenchError> {
         assert_eq!(
-            validate_schema_name(DEFAULT_POSTGRES_SEGMENTED_SCHEMA)?,
-            DEFAULT_POSTGRES_SEGMENTED_SCHEMA
+            validate_schema_name(DEFAULT_POSTGRES_SCHEMA)?,
+            DEFAULT_POSTGRES_SCHEMA
         );
         assert!(validate_schema_name("").is_err());
         assert!(validate_schema_name("UpperCase").is_err());
@@ -402,11 +401,11 @@ mod tests {
     #[test]
     fn generated_ddl_enforces_external_toast_constraints_and_pooler_safety()
     -> Result<(), BenchError> {
-        let create_sql = build_create_schema_sql(DEFAULT_POSTGRES_SEGMENTED_SCHEMA)?;
-        let finalize_sql = build_finalize_schema_sql(DEFAULT_POSTGRES_SEGMENTED_SCHEMA)?
-            + &build_wallet_finalize_schema_sql(DEFAULT_POSTGRES_SEGMENTED_SCHEMA)?;
-        let analyze_sql = build_analyze_sql(DEFAULT_POSTGRES_SEGMENTED_SCHEMA)?
-            + &build_wallet_analyze_sql(DEFAULT_POSTGRES_SEGMENTED_SCHEMA)?;
+        let create_sql = build_create_schema_sql(DEFAULT_POSTGRES_SCHEMA)?;
+        let finalize_sql = build_finalize_schema_sql(DEFAULT_POSTGRES_SCHEMA)?
+            + &build_wallet_finalize_schema_sql(DEFAULT_POSTGRES_SCHEMA)?;
+        let analyze_sql = build_analyze_sql(DEFAULT_POSTGRES_SCHEMA)?
+            + &build_wallet_analyze_sql(DEFAULT_POSTGRES_SCHEMA)?;
 
         for expected_fragment in [
             "SET STORAGE EXTERNAL",
@@ -414,11 +413,11 @@ mod tests {
             "per_block_framing",
             "clock_timestamp()",
             "268435456",
-            "zinder_bench_segmented.canonical_settled_segment",
-            "zinder_bench_segmented.canonical_live_tail",
-            "zinder_bench_segmented.block_hash_index",
-            "zinder_bench_segmented.tree_state_checkpoint",
-            "zinder_bench_segmented.transaction_location",
+            "zinder_bench_postgres.canonical_settled_segment",
+            "zinder_bench_postgres.canonical_live_tail",
+            "zinder_bench_postgres.block_hash_index",
+            "zinder_bench_postgres.tree_state_checkpoint",
+            "zinder_bench_postgres.transaction_location",
         ] {
             assert!(
                 create_sql.contains(expected_fragment),
@@ -436,14 +435,14 @@ mod tests {
         assert!(finalize_sql.contains("canonical_settled_segment_end_height_idx"));
         assert!(finalize_sql.contains("transaction_location_height_idx"));
         assert!(finalize_sql.contains("wallet_utxo_script_unspent_idx"));
-        assert!(analyze_sql.contains("ANALYZE zinder_bench_segmented.wallet_address_tx"));
+        assert!(analyze_sql.contains("ANALYZE zinder_bench_postgres.wallet_address_tx"));
         Ok(())
     }
 
     #[test]
     fn generated_ddl_disables_autovacuum_on_every_built_table_after_creating_it()
     -> Result<(), BenchError> {
-        let create_sql = build_create_schema_sql(DEFAULT_POSTGRES_SEGMENTED_SCHEMA)?;
+        let create_sql = build_create_schema_sql(DEFAULT_POSTGRES_SCHEMA)?;
         let disable = create_sql
             .find("autovacuum_enabled = false, toast.autovacuum_enabled = false")
             .ok_or_else(|| BenchError::invalid_argument("create SQL keeps autovacuum enabled"))?;
@@ -454,7 +453,7 @@ mod tests {
             last_table < disable,
             "autovacuum is disabled before every table exists"
         );
-        assert!(create_sql.contains("WHERE schemaname = 'zinder_bench_segmented'"));
+        assert!(create_sql.contains("WHERE schemaname = 'zinder_bench_postgres'"));
         Ok(())
     }
 }

@@ -40,12 +40,11 @@ use super::preparation::{
     CheckpointPolicy, PersistedChainTotals, StreamingPrepareState, raw_block_transaction_slices,
 };
 use super::schema::{
-    BENCHMARK_LEASE_DURATION_MS, POSTGRES_SEGMENTED_CONTRACT_IDENTITY,
-    POSTGRES_SEGMENTED_SCHEMA_VERSION,
+    BENCHMARK_LEASE_DURATION_MS, POSTGRES_CONTRACT_IDENTITY, POSTGRES_SCHEMA_VERSION,
 };
-use super::segment_builder::PreparedSegmentedBlock;
+use super::segment_builder::PreparedSettledBlock;
 use super::wallet_projection::ProvisionalWalletProjection;
-use super::{BulkSessionOutcome, PostgresSegmentedConfig, PreparedSourceInputs};
+use super::{BulkSessionOutcome, PostgresConfig, PreparedSourceInputs};
 
 /// The completed build an attach run continues.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -132,7 +131,7 @@ struct PersistedBuildState {
 /// Verifies that the configured schema is the completed build of
 /// `build_manifest`, reloads its writer state, and claims it for this run.
 pub(super) async fn attach_built_schema(
-    config: &PostgresSegmentedConfig,
+    config: &PostgresConfig,
     prepared: &PreparedSourceInputs,
     build_manifest: &FixtureManifest,
 ) -> Result<(BulkSessionOutcome, AttachedBuildEvidence), BenchError> {
@@ -238,7 +237,7 @@ fn require_tip_fixture_continues_build(
 /// Reads the tip fixture's authenticated predecessor checkpoint, which must
 /// name the build tip.
 fn read_tip_predecessor(
-    config: &PostgresSegmentedConfig,
+    config: &PostgresConfig,
     prepared: &PreparedSourceInputs,
     activations: &NetworkUpgradeActivations,
     build: &BuildFixtureIdentity,
@@ -261,7 +260,7 @@ fn read_tip_predecessor(
 
 async fn require_completed_build(
     client: &Client,
-    config: &PostgresSegmentedConfig,
+    config: &PostgresConfig,
     build: &BuildFixtureIdentity,
 ) -> Result<(), BenchError> {
     let schema = config.schema_name.as_str();
@@ -298,15 +297,15 @@ async fn require_completed_build(
 
 fn require_matching_layout(
     meta: &tokio_postgres::Row,
-    config: &PostgresSegmentedConfig,
+    config: &PostgresConfig,
 ) -> Result<(), BenchError> {
     let identity: String = meta.get(0);
     let schema_version: i32 = meta.get(1);
-    if identity != POSTGRES_SEGMENTED_CONTRACT_IDENTITY
-        || schema_version != i32::from(POSTGRES_SEGMENTED_SCHEMA_VERSION)
+    if identity != POSTGRES_CONTRACT_IDENTITY
+        || schema_version != i32::from(POSTGRES_SCHEMA_VERSION)
     {
         return Err(candidate_error(format!(
-            "attached schema has contract `{identity}` version {schema_version}; this run writes version {POSTGRES_SEGMENTED_SCHEMA_VERSION}"
+            "attached schema has contract `{identity}` version {schema_version}; this run writes version {POSTGRES_SCHEMA_VERSION}"
         )));
     }
     let full_blocks: bool = meta.get(2);
@@ -536,7 +535,7 @@ fn subtree_roots_after_build(
     }
     if new_roots.len() + persisted.len() != tip_fixture.len() {
         return Err(candidate_error(
-            "the tip fixture lists subtree roots of a pool the segmented schema does not store",
+            "the tip fixture lists subtree roots of a pool the schema does not store",
         ));
     }
     Ok(new_roots)
@@ -546,11 +545,11 @@ fn subtree_roots_after_build(
 /// following seals them as the original writer would have.
 async fn load_live_tail(
     client: &Client,
-    config: &PostgresSegmentedConfig,
+    config: &PostgresConfig,
     network: Network,
     activations: &NetworkUpgradeActivations,
     build: &BuildFixtureIdentity,
-) -> Result<Vec<PreparedSegmentedBlock>, BenchError> {
+) -> Result<Vec<PreparedSettledBlock>, BenchError> {
     let schema = config.schema_name.as_str();
     let rows = client
         .query(
@@ -566,9 +565,7 @@ async fn load_live_tail(
     let mut tail = Vec::with_capacity(rows.len());
     for row in rows {
         let height = BlockHeight::new(i64_to_u32(row.get(0), "canonical_live_tail.height")?);
-        if let Some(previous) = tail
-            .last()
-            .map(|block: &PreparedSegmentedBlock| block.height)
+        if let Some(previous) = tail.last().map(|block: &PreparedSettledBlock| block.height)
             && previous.next() != Some(height)
         {
             return Err(candidate_error(
@@ -592,7 +589,7 @@ async fn load_live_tail(
         let facts = decode_canonical_block_replay(&canonical_facts_bytes)
             .map_err(|err| candidate_error(format!("invalid live-tail replay envelope: {err}")))?
             .into_facts();
-        tail.push(PreparedSegmentedBlock {
+        tail.push(PreparedSettledBlock {
             height,
             block_hash: decode_internal_block_hash(row.get(1))
                 .map_err(|err| candidate_error(format!("invalid live-tail block_hash: {err}")))?,
@@ -662,7 +659,7 @@ async fn acquire_next_writer_term(client: &Client, schema: &str) -> Result<i64, 
 }
 
 fn attached_prepare_state(
-    config: &PostgresSegmentedConfig,
+    config: &PostgresConfig,
     activations: NetworkUpgradeActivations,
     build: &BuildFixtureIdentity,
     predecessor: &CommitmentTreeCheckpoint,

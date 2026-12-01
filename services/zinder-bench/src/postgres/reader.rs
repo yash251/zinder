@@ -34,9 +34,7 @@ use super::database::{
     candidate_error, close_postgres, connect_postgres, i32_to_u32, i64_to_u32, i64_to_u64,
     postgres_error, slice_to_32_bytes, substring_bounds, u32_to_i64,
 };
-use super::schema::{
-    POSTGRES_SEGMENTED_CONTRACT_IDENTITY, POSTGRES_SEGMENTED_SCHEMA_VERSION, validate_schema_name,
-};
+use super::schema::{POSTGRES_CONTRACT_IDENTITY, POSTGRES_SCHEMA_VERSION, validate_schema_name};
 
 pub(super) const SEGMENT_HEADER_LEN: usize = 128;
 const READER_RANGE_WINDOW_BLOCKS: u32 = 16;
@@ -1036,12 +1034,10 @@ pub async fn validate_persisted_state_read_only(
 
     let observed_hex = hex::encode(cursor.sequence_builder.finish().as_bytes());
     if observed_hex != expected.expected_sequence_digest_hex {
-        return Err(BenchError::canonical_replay_storage_sequence_mismatch(
-            format!(
-                "postgres-segmented reconstructed sequence digest {observed_hex} disagrees with oracle {}",
-                expected.expected_sequence_digest_hex
-            ),
-        ));
+        return Err(BenchError::sequence_mismatch(format!(
+            "postgres reconstructed sequence digest {observed_hex} disagrees with oracle {}",
+            expected.expected_sequence_digest_hex
+        )));
     }
 
     Ok(PersistedValidationSummary {
@@ -1096,7 +1092,7 @@ WHERE singleton
     }
     let stored_seq_digest: String = meta.get(12);
     if stored_seq_digest != expected.expected_sequence_digest_hex {
-        return Err(BenchError::canonical_replay_storage_sequence_mismatch(
+        return Err(BenchError::sequence_mismatch(
             "schema_meta.expected_sequence_digest disagrees with expected oracle digest",
         ));
     }
@@ -1108,14 +1104,14 @@ fn validate_meta_identity_and_flags(
     expected: &ValidationExpectations,
 ) -> Result<(), BenchError> {
     let identity: String = meta.get(0);
-    if identity != POSTGRES_SEGMENTED_CONTRACT_IDENTITY {
+    if identity != POSTGRES_CONTRACT_IDENTITY {
         return Err(candidate_error(format!(
             "unexpected schema_meta contract_identity `{identity}`"
         )));
     }
     let schema_ver = u16::try_from(i32_to_u32(meta.get(1), "schema_version")?)
         .map_err(|_| candidate_error("schema_version exceeds u16"))?;
-    if schema_ver != POSTGRES_SEGMENTED_SCHEMA_VERSION {
+    if schema_ver != POSTGRES_SCHEMA_VERSION {
         return Err(candidate_error(format!(
             "unexpected schema_version {schema_ver}"
         )));
@@ -1149,7 +1145,7 @@ fn validate_meta_identity_and_flags(
     }
     if !meta.get::<_, bool>(7) {
         return Err(BenchError::acceptance_completion_mismatch(
-            "postgres-segmented schema_meta.completed is false",
+            "postgres schema_meta.completed is false",
         ));
     }
     Ok(())
@@ -2081,12 +2077,12 @@ mod tests {
         ));
 
         ready_rx.await.map_err(|_| {
-            crate::postgres_segmented::database::candidate_error("worker dropped ready channel")
+            crate::postgres::database::candidate_error("worker dropped ready channel")
         })?;
         window.begin_writer_phase();
         let _ = gate_tx.send(WorkerGateSignal::Active);
         active_rx.await.map_err(|_| {
-            crate::postgres_segmented::database::candidate_error("worker dropped active channel")
+            crate::postgres::database::candidate_error("worker dropped active channel")
         })?;
 
         tokio::time::sleep(Duration::from_millis(12)).await;
@@ -2094,9 +2090,9 @@ mod tests {
         window.finish_writer_phase();
         let _ = gate_tx.send(WorkerGateSignal::Stop);
 
-        let output = handle.await.map_err(|err| {
-            crate::postgres_segmented::database::candidate_error(err.to_string())
-        })??;
+        let output = handle
+            .await
+            .map_err(|err| crate::postgres::database::candidate_error(err.to_string()))??;
         let summary = aggregate_overlapping_outputs(1, window.window_bounds(), vec![output]);
         assert_eq!(summary.ready_workers, 1);
         assert_eq!(summary.overlapping_workers, 1);
@@ -2121,7 +2117,7 @@ mod tests {
                 gate_rx,
             },
             |_iter| async {
-                Err(crate::postgres_segmented::database::candidate_error(
+                Err(crate::postgres::database::candidate_error(
                     "boom during warmup",
                 ))
             },

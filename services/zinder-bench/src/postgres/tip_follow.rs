@@ -18,7 +18,7 @@ use super::loader::{
     PendingSealTransition, StreamingPrepareState, TipCommitPayload, WriterFenceHandle, byte_slices,
     persist_tip_block_in_txn,
 };
-use super::segment_builder::{PreparedSegmentedBlock, seal_settled_segments};
+use super::segment_builder::{PreparedSettledBlock, seal_settled_segments};
 use super::wallet_projection::ProvisionalWalletProjection;
 
 pub use crate::latency::LatencyPercentilesMillis;
@@ -139,7 +139,7 @@ pub struct TipFollowState {
     settled_segment_blocks: u32,
     live_tail_max_blocks: u32,
     mempool_churn_txs_per_block: u32,
-    tail_buffer: Vec<PreparedSegmentedBlock>,
+    tail_buffer: Vec<PreparedSettledBlock>,
     active_mempool_txids: VecDeque<[u8; 32]>,
     mempool_seq_counter: u64,
     max_segment_bytes_observed: u64,
@@ -154,7 +154,7 @@ impl TipFollowState {
     #[must_use]
     pub fn new(
         params: TipFollowParameters,
-        initial_tail_blocks: Vec<PreparedSegmentedBlock>,
+        initial_tail_blocks: Vec<PreparedSettledBlock>,
         initial_max_segment_bytes: u64,
     ) -> Self {
         Self {
@@ -220,7 +220,7 @@ impl TipFollowState {
     async fn commit_prepared_tip_block(
         &mut self,
         client: &mut Client,
-        block: &PreparedSegmentedBlock,
+        block: &PreparedSettledBlock,
         wallet_projection: &mut ProvisionalWalletProjection,
     ) -> Result<TipCommitTiming, BenchError> {
         let started = Instant::now();
